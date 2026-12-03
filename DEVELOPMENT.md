@@ -6,7 +6,7 @@
 
 테스트와 아래 Gradle 작업은 req-shield 코드를 시험 대상(fixture)으로 쓴다. req-shield 실험에서 가져온 테스트 입력은 `translator/src/test/fixtures/req-shield/`에 있다. 출처와 라이선스는 그 폴더의 `NOTICE.md`에 있다.
 
-1. `README.md`의 "설치" 1-2번 (JDK 21, Viper).
+1. `README.md`의 "처음부터 따라하기" 1단계 1-2번 (JDK 21, Viper).
 2. req-shield의 `2e792d2` 커밋 checkout과 그 jar (`*/build/libs/*-1.0.0.jar`, req-shield에서 `./gradlew build`로 만든다).
    - 기본 경로는 worktree `/Users/ykhfree/IdeaProjects/req-shield-verifier-pin`이다.
    - 다른 경로는 Gradle 속성으로 준다: `./gradlew -PreqShieldDir=/path/to/req-shield test`.
@@ -38,6 +38,7 @@ cd translator
 | 경로 | 내용 |
 |---|---|
 | `translator/` | 도구 본체 (Kotlin, Gradle). `src/main/kotlin/kv/`, 스크립트는 `scripts/` |
+| `examples/session-cache/` | `README.md` "처음부터 따라하기"의 예제 (aspect 캐시 모양) |
 | `specs/reqshield/` | req-shield의 서명된 sidecar 명세 (sidecar 예이자 테스트 입력) |
 | `translator/src/test/fixtures/req-shield/` | req-shield 실험에서 가져온 테스트 입력: 손 Viper 모델(`spike/`), 파일럿 초안(`pilot-c/`), 명세 스냅숏(`specdraft/`), AI가 쓴 구현(`aicode/`) |
 | `upstream/` | SnaKt 저장소의 기존 이슈에 남길 댓글 초안 (게시하지 않음) |

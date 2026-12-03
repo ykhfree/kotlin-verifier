@@ -36,30 +36,238 @@ sidecar 명세 (.kv) ───────┘                                   
 
 sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 형식, 카운터가 다른 구현은 이름만 바꿔서 묶을 수 없고, sidecar의 어휘를 그 구현에 맞게 다시 써야 한다. 그래서 AI에게 코드를 맡길 때는 코드 모양을 규칙으로 함께 줘야 한다.
 
-## 설치
+## 처음부터 따라하기
 
-1. JDK 21.
-2. Viper 릴리스 v.26.08의 `tools` 디렉터리 (Silicon과 Z3). 환경 변수 `VIPER_HOME`이나 `--viper-home`으로 지정한다.
-   지정하지 않으면 `~/.local/opt/viper/v.26.08-release/tools`를 쓴다.
-3. CLI를 만든다. 결과는 `translator/build/install/kv/bin/kv`다.
+이 절은 처음 쓰는 사람을 위한 순서다. 1-4단계는 저장소에 든 예제로 도구를 익힌다. 5단계에서 내 코드에 적용한다.
 
-```bash
-cd translator
-./gradlew installDist
-```
+예제는 `examples/session-cache/`에 있다. 사용자마다 `Session`을 하나만 만드는 캐시다. 이 예제는 위 표의 "aspect 캐시" 모양이다.
 
-## 사용법
+### 1단계. 준비물 설치 (한 번만)
 
-1. 후보를 찾는다: `kv discover --classpath CP FILE.kt|DIR...`. client 모듈은 `--client`를 붙인다.
-2. sidecar를 쓴다: 모듈, 소스 파일, 상태, 신뢰 모델, 성질. 예는 `specs/`에 있다.
-3. 내장 신뢰 모델에 없는 호출(예: DB, HTTP client)은 `trusted fun`으로 계약을 쓰고 사람이 서명한다.
-4. 이름을 묶는다: `kv resolve --root DIR --classpath CP SIDECAR.kv`.
-5. 지원하지 않는 구문을 확인한다: `kv lower --root DIR --classpath CP SIDECAR.kv`.
-6. 증명한다: `kv verify --root DIR --classpath CP SIDECAR.kv`.
+1. JDK 21이 있는지 확인한다. `java -version`이 21을 출력해야 한다.
 
-`--root`는 sidecar의 `source` 경로가 기준으로 삼는 디렉터리다. `--classpath`는 대상 코드가 쓰는 jar다.
+   ```bash
+   java -version
+   ```
 
-CLI 명령 (`kv`를 인자 없이 실행하면 전체 사용법이 나온다):
+2. Viper(증명기 Silicon과 Z3)를 받는다. 아래 명령은 Apple Silicon Mac용 파일을 받는다.
+
+   ```bash
+   mkdir -p ~/.local/opt/viper/v.26.08-release
+   cd ~/.local/opt/viper/v.26.08-release
+   curl -L -o ViperToolsMacARM.zip https://github.com/viperproject/viper-ide/releases/download/v.26.08-release/ViperToolsMacARM.zip
+   unzip -q ViperToolsMacARM.zip -d tools
+   ```
+
+   - 압축을 풀면 `tools/` 아래에 `backends/`, `z3/` 등이 생긴다. 도구는 이 `tools` 디렉터리를 기본값으로 쓴다.
+   - 다른 OS를 쓰면 [릴리스 페이지](https://github.com/viperproject/viper-ide/releases/tag/v.26.08-release)에서 맞는 zip을 고른다. Apple Silicon Mac 외의 OS에서는 확인하지 않았다.
+   - 다른 위치에 풀었으면 그 `tools` 경로를 환경 변수 `VIPER_HOME`이나 옵션 `--viper-home`으로 준다.
+
+3. 저장소 최상위 폴더로 가서 `kv` CLI를 만든다.
+
+   ```bash
+   cd translator
+   ./gradlew installDist
+   cd ..
+   ```
+
+4. 이후 명령을 짧게 쓰려고 변수 두 개를 정한다. 저장소 최상위 폴더에서 실행한다.
+
+   ```bash
+   KV=$PWD/translator/build/install/kv/bin/kv
+   CP=$PWD/translator/build/install/kv/lib/kotlin-stdlib-2.4.21.jar
+   ```
+
+   - `KV`는 도구 실행 파일이다.
+   - `CP`는 대상 코드를 컴파일할 때 쓰는 jar 목록(classpath)이다. 예제는 Kotlin 표준 라이브러리만 쓰므로 jar 하나면 된다.
+   - 새 터미널을 열면 이 변수가 없어진다. 그러면 4번을 다시 실행한다.
+
+### 2단계. 예제로 첫 증명 (PROVEN)
+
+1. 예제 폴더로 간다.
+
+   ```bash
+   cd examples/session-cache
+   ```
+
+2. 증명을 실행한다.
+
+   ```bash
+   $KV verify --root . --classpath $CP session-cache.kv
+   ```
+
+3. 첫 줄이 `module: PROVEN`이면 성공이다. exit code는 0이다.
+
+   ```
+   example.SessionCache (session-cache.kv)    module: PROVEN (Silicon 2.23 s)
+     action getOrCreate  SessionCache.kt:12:9   PROVEN
+     init PROVEN
+   ```
+
+   - `--root .`: sidecar의 `source` 경로가 이 폴더 기준이라는 뜻이다.
+   - `session-cache.kv`: 명세 파일(sidecar)이다. 코드는 바꾸지 않고, 명세를 이 파일에 따로 쓴다.
+   - 결과 뒤의 `Assumptions` 줄은 Silicon이 확인하지 않은 가정이다. 사람이 읽고 받아들일지 정한다.
+
+예제의 두 파일:
+
+| 파일 | 내용 |
+|---|---|
+| `src/example/SessionCache.kt` | 검증 대상 코드. `getOrCreate`가 `computeIfAbsent`로 사용자마다 `Session`을 하나 만든다 |
+| `session-cache.kv` | 명세. 줄마다 주석으로 뜻을 적었다 |
+
+`session-cache.kv`의 각 줄이 하는 일:
+
+| 줄 | 뜻 |
+|---|---|
+| `module example.SessionCache` | 검증할 클래스. 인스턴스 하나가 모듈 하나다 |
+| `source "src"` | 검사할 소스. `--root` 기준 경로다. 폴더를 주면 그 아래의 모든 `.kt` 파일을 컴파일한다 |
+| `type UserKey = opaque` | 맵의 key 타입(`String`). 도구는 key를 `==`로만 비교한다 |
+| `state m: Map<UserKey, Sess> = sessions` | Kotlin 필드 `sessions`를 명세에서 `m`이라고 부른다 |
+| `set-once P_stable: m` | 성질: 한 번 들어간 값은 바뀌지 않는다 |
+| `class Sess = Session { }` | 맵 값의 클래스. 필드는 모델링하지 않는다 |
+| `use jdk.ConcurrentHashMap...` | 도구가 내장 모델로 믿는 JDK 호출 |
+| `trusted fun SessionCache.create(...)` | 도구가 본문을 번역하지 않는 함수. 사람이 읽고 계약을 쓴다 |
+| `returns fresh Sess` / `throws` / `effects none` | 계약: 정상 반환은 새 객체다 / 예외를 던질 수 있다 / 맵을 바꾸지 않는다 |
+| `reviewed "..." sha256 "..."` | 서명: 사람이 이 함수 본문을 읽었다. `sha256`은 그때의 함수 지문이다 |
+| `operation getOrCreate = fun SessionCache.getOrCreate` | 증명할 Kotlin 함수. 맵 action을 정확히 하나 가져야 한다 |
+| `free thrown = call create` | `thrown`: `create`가 예외를 던졌는지 나타내는 값 |
+| `ensures P_same: ...` | 성질: 예외가 없으면(`!exc`) 반환값(`res`)이 맵이 key `k`에 가진 값이다 |
+| `invariant P_once: ...` | 성질: 사용자 한 명에게 `Session`을 최대 하나 만든다 |
+| `hole MI_INV """..."""` | 증명을 돕는 보조 불변식. 이것이 없으면 Silicon이 `P_once`를 증명하지 못한다 |
+
+명세 식에 나오는 이름:
+
+| 이름 | 뜻 |
+|---|---|
+| `S` | 모듈 객체 (`SessionCache` 인스턴스). `S.m`은 위의 `state m`이다 |
+| `k` | 이 호출의 맵 key (`getOrCreate`의 `user`) |
+| `has(S, k)` | 맵에 key `k`가 있다 |
+| `res`, `exc` | 반환값, 호출이 예외로 끝났는지 |
+| `S.created` | `create`가 돌려준 모든 객체 (도구가 기록한다) |
+| `qr.gFor` | 객체 `qr`을 만든 호출의 key (도구가 기록한다) |
+
+### 3단계. 버그를 넣어 FAILED 보기
+
+1. `src/example/SessionCache.kt`의 12번째 줄을 아래처럼 고친다. `compute`는 기존 `Session`이 있어도 새 것으로 바꾼다. 그래서 같은 사용자가 두 번 부르면 `Session`이 바뀐다.
+
+   ```kotlin
+   // 고치기 전
+           sessions.computeIfAbsent(user) { create(user) }
+   // 고친 뒤
+           sessions.compute(user) { _, _ -> create(user) }!!
+   ```
+
+2. 다시 증명한다.
+
+   ```bash
+   $KV verify --root . --classpath $CP session-cache.kv
+   ```
+
+3. 결과가 `FAILED`다. exit code는 1이다. 어느 성질이 깨졌는지 보고서가 알려 준다.
+
+   ```
+   example.SessionCache (session-cache.kv)    module: FAILED (Silicon 2.24 s)
+     action getOrCreate  SessionCache.kt:12:9   FAILED (property)
+         Postcondition of getOrCreate might not hold: sidecar P_stable session-cache.kv:15:1 (incomplete quantifiers)
+   ```
+
+   `P_stable`("한 번 들어간 값은 바뀌지 않는다")이 깨졌다. 이 버그를 정확히 가리킨다.
+
+4. 12번째 줄을 원래대로 되돌린다.
+
+### 4단계. 신뢰 함수를 바꿔 `stale-review` 보기
+
+`trusted fun`의 본문은 도구가 증명하지 않는다. 사람이 읽고 서명한다. 서명 뒤에 본문이 바뀌면 도구가 증명을 멈춘다.
+
+1. `create`의 메시지를 `"empty user"`에서 `"user is empty"`로 바꾼다.
+2. 다시 증명한다.
+
+   ```bash
+   $KV verify --root . --classpath $CP session-cache.kv
+   ```
+
+3. 결과가 `stale-review` 오류다. exit code는 4다.
+
+   ```
+   session-cache.kv:33:3: error[stale-review]: trusted fun create changed after its review: the note records sha256 "23e5491275ddb376", the declaration at SessionCache.kt:14 now has sha256 "8de084870bc1370f"; a person must review it again
+   ```
+
+4. 바뀐 본문을 읽는다. 계약(`returns fresh`, `throws`, `effects none`)이 여전히 맞는지 확인한다.
+5. 맞으면 `session-cache.kv`의 `sha256 "23e5491275ddb376"`을 메시지의 새 값 `sha256 "8de084870bc1370f"`로 바꾼다. 이것이 다시 서명하는 일이다.
+6. 다시 증명하면 PROVEN이다.
+7. 메시지와 `sha256`을 원래대로 되돌린다.
+
+### 5단계. 내 코드에 적용하기
+
+1. 내 코드가 위 "지원하는 코드 모양" 표의 세 모양 중 하나인지 확인한다. 아니면 sidecar를 써도 증명할 수 없다.
+2. 대상 프로젝트를 빌드한다. 다른 모듈에 의존하면 그 모듈의 class 파일이 있어야 컴파일된다.
+
+   ```bash
+   ./gradlew classes
+   ```
+
+3. 대상 프로젝트의 classpath를 얻는다. Gradle 프로젝트이면 저장소의 `translator/scripts/kv-classpath.gradle`을 쓴다. `:MODULE`은 대상 코드가 든 모듈 이름이다. 모듈이 하나뿐인 프로젝트이면 `:MODULE:`을 빼고 `kvClasspath`만 쓴다.
+
+   ```bash
+   ./gradlew -q -I /path/to/kotlin-verifier/translator/scripts/kv-classpath.gradle :MODULE:kvClasspath > /tmp/cp.txt
+   CP=$(cat /tmp/cp.txt)
+   ```
+
+   - Maven 프로젝트에서는 확인하지 않았다. `CP`는 대상 코드가 컴파일에 쓰는 jar와 class 폴더를 `:`로 이은 값이다. Kotlin 표준 라이브러리가 꼭 들어 있어야 한다.
+
+4. 후보를 찾는다. 도구가 `ConcurrentHashMap` 호출마다 파일 위치, 클래스, 함수를 한 줄씩 출력한다.
+
+   ```bash
+   $KV discover --classpath "$CP" src/main/kotlin
+   ```
+
+   - 예제에서는 `.../SessionCache.kt:12:9 sessions.computeIfAbsent class=example.SessionCache fun=getOrCreate lambda=12:40`이 나온다.
+   - client 모양(lock, 백그라운드 과제)이면 `--client`를 붙인다.
+
+5. sidecar를 쓴다.
+   - aspect 캐시 모양이면 `examples/session-cache/session-cache.kv`를 복사해서 이름을 바꾼다. 바꿀 곳은 `module`, `source`, `state`의 필드 이름, `class`, `trusted fun`, `operation`이다.
+   - `source`에는 대상 코드가 참조하는 같은 모듈의 파일이 모두 들어가야 한다. 그래서 보통 `src/main/kotlin` 같은 폴더를 준다. 파일 하나만 주면 다른 파일의 클래스를 찾지 못해 컴파일이 실패한다.
+   - L1 토큰 프로토콜과 L3 client 프로토콜은 이름만 바꿔서는 안 된다. 상태, 토큰 형식, 성질을 그 구현에 맞게 다시 써야 한다. 참고할 sidecar는 `specs/reqshield/keylocallock.core.kv`(L1, `keylocallock.common.kv`를 include한다)와 `specs/reqshield/reqshield.core.kv`(L3)다. 문법은 `DESIGN-v0.md`(L1)와 `DESIGN-E.md`(L3)에 있다. 이 두 모양의 따라하기는 아직 없다.
+   - 참고 sidecar는 `review intent` 아래에 있다. 그래서 의도 절마다 `source` 줄과 서명(`reviewed`)이 필요하다. 서명하기 전에는 `kv resolve`, `kv lower`, `kv verify`에 `--draft`를 붙이면 서명 없는 의도 절이 오류가 아니다.
+6. `trusted fun`의 `reviewed` 줄에서 `sha256 "..."`을 뺀 채로 이름을 묶는다.
+
+   ```bash
+   $KV resolve --root . --classpath "$CP" my-module.kv
+   ```
+
+   - `--root`는 sidecar의 `source` 경로가 기준으로 삼는 폴더다. 보통 대상 프로젝트의 최상위 폴더다.
+   - 도구가 `missing-fingerprint` 오류와 함께 넣을 값을 알려 준다: `write sha256 "..." ... after it once a person has read it`.
+   - 그 함수 본문을 읽는다. 계약이 맞으면 메시지의 `sha256 "..."`을 `reviewed "..."` 뒤에 붙인다.
+7. `kv resolve`가 오류 없이 끝날 때까지 6번을 되풀이한다. 성공하면 sidecar 이름마다 묶인 Kotlin 위치가 나온다.
+8. 지원하지 않는 구문이 있는지 확인한다. 마지막 줄이 `W1-W16: 0 violation(s)`이면 된다.
+
+   ```bash
+   $KV lower --root . --classpath "$CP" my-module.kv
+   ```
+
+9. 증명한다.
+
+   ```bash
+   $KV verify --root . --classpath "$CP" my-module.kv
+   ```
+
+10. 결과를 아래 "판정 읽기"에 따라 읽는다.
+
+### 막힐 때
+
+| 증상 | 원인 | 할 일 |
+|---|---|---|
+| `kv: compilation failed` (exit 4) | 대상 코드가 컴파일되지 않는다 | `CP`에 필요한 jar가 모두 있는지 본다. 대상 프로젝트를 먼저 빌드한다. `source`가 파일 하나이면 폴더로 바꾼다 (5단계 5번). 프로젝트가 특별한 컴파일러 옵션을 쓰면 `--kotlinc "옵션"`으로 준다 |
+| `kv: Silicon is not installed` (exit 4) | Viper 경로가 틀렸다 | 1단계 2번을 확인한다. 다른 곳에 풀었으면 `VIPER_HOME`을 그 `tools` 폴더로 정한다 |
+| `error[unknown-key-class]` 또는 `error[kotlin-type]: state m needs a ConcurrentHashMap<String, ...>` | key 타입이 맞지 않는다. `opaque`는 `String` key, `opaque java.lang.reflect.Method`는 `Method` key만 받는다 | key가 `String`이면 `type X = opaque`, `Method`이면 `type X = opaque java.lang.reflect.Method`로 쓴다. 그 밖의 key 타입(예: `Long`)은 지원하지 않는다 |
+| `error[missing-fingerprint]` | `trusted fun`에 서명이 없다 | 본문을 읽고 메시지의 `sha256` 값을 `reviewed` 뒤에 붙인다 (5단계 6번) |
+| `error[stale-review]` | 서명 뒤에 함수나 명세 절이 바뀌었다 | 다시 읽고 메시지의 새 `sha256` 값으로 바꾼다 (4단계) |
+| 코드가 맞는데 `FAILED` | 보조 불변식(`hole MI_INV`)이 약할 수 있다 | 예제에서 `hole`을 `true`로 바꾸면 맞는 코드도 `P_once`가 FAILED다. 불변식을 보강한다. FAILED가 항상 코드 버그는 아니다 |
+| `INCOMPLETE` 또는 `UNSUPPORTED` | 도구가 번역하지 못하는 구문이 있다 | `kv lower`로 위치를 찾는다. 아래 "알려진 한계"를 본다 |
+
+### 명령 요약
+
+`kv`를 인자 없이 실행하면 전체 사용법이 나온다.
 
 ```
 kv discover | resolve | lower | emit | verify        # 소스 → 증명의 각 단계

@@ -1,0 +1,52 @@
+// Sidecar spec for example.SessionCache (the aspect cache shape, DESIGN-B.md).
+// Paths in `source` are relative to the --root directory.
+
+// The module is the class that holds the map. Each instance is one module.
+module example.SessionCache
+source "src"                      // every .kt file under src/
+
+// The map key. `opaque` means the tool only compares keys with ==.
+type UserKey = opaque
+
+// The module state: the Kotlin field `sessions`, called m in this spec.
+state m: Map<UserKey, Sess> = sessions
+
+// Property: a user that has a Session keeps the same Session. Every action is checked against it.
+set-once P_stable: m
+
+// The class of the map values. No field of it is modeled.
+class Sess = Session { }
+
+// The JDK calls that the tool may use, with their built-in models.
+use jdk.ConcurrentHashMap.computeIfAbsent
+use jdk.ConcurrentHashMap.compute
+
+// The factory. The tool does not read its body; a person reads it and signs it.
+//   returns fresh: every normal return is a new Session.
+//   throws: it can throw; then it made no Session.
+//   effects none: it does not change the map.
+// The sha256 is the fingerprint of the Kotlin function. If the function changes, kv reports stale-review.
+trusted fun SessionCache.create(kotlin.String)
+  returns fresh Sess
+  throws
+  effects none
+  reviewed "example: the only return is a new Session; require runs first" sha256 "23e5491275ddb376"
+
+// The operation: the Kotlin function getOrCreate. It must hold exactly one map action.
+operation getOrCreate = fun SessionCache.getOrCreate {
+  free thrown = call create    // thrown: true if create throws
+  result res                   // res: the return value
+  // Property: if the call does not throw (!exc), it returns the Session that the map holds for the key k.
+  ensures P_same: !exc ==> res != null && has(S, k) && S.m[k] == res
+}
+
+// Property: at most one Session is made per user.
+// S.created is every Session that create returned. qr.gFor is the key that the Session was made for.
+invariant P_once: forall qr1: Ref, qr2: Ref :: { qr1 in S.created, qr2 in S.created }
+    qr1 in S.created && qr2 in S.created && qr1.gFor == qr2.gFor ==> qr1 == qr2
+
+// A helper invariant for the proof. Without it, Silicon cannot show that P_once holds after each call.
+// It says: every Session that was made is the value that the map holds for its user.
+hole MI_INV """
+  (forall qr: Ref :: { qr in S.created } qr in S.created ==> has(S, qr.gFor) && S.m[qr.gFor] == qr)
+"""
