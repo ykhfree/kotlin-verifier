@@ -336,6 +336,7 @@ fun Report.render(): String {
         otherFindings.forEach { line("  ${it.describe()}") }
     }
     line("Spec to review: ${specToReview(sidecar, module)}")
+    unsignedClauses(sidecar)?.let { line(it) }
     line("Assumptions (not checked by Silicon):")
     val longs = module.diagnostics.filter { it.kind == DiagnosticKind.ASSUMPTION }
     line("  Long unbounded: " + longs.joinToString { at(it.pos) }.ifEmpty { "none" })
@@ -540,3 +541,12 @@ internal fun skipProbes(pass2: Emitted): List<String> =
 
 /** The row of [label]. */
 fun Report.row(label: String): Row = rows.single { it.label == label }
+
+/**
+ * The report line of the intent clauses without a `reviewed` note, or null if every clause has one. Without
+ * `review intent`, an `ensures` or an invariant needs no note (DESIGN-C.md 10 UC4), so an edit that weakens one does not
+ * show as a stale review.
+ */
+internal fun unsignedClauses(sidecar: Sidecar): String? =
+    sidecar.intentClauses().filter { it.second.reviewed == null }.takeIf { it.isNotEmpty() }
+        ?.let { cs -> "Unsigned clauses (no 'reviewed' note, so an edit of one gives no error): ${cs.joinToString { it.first }}" }

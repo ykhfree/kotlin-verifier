@@ -35,12 +35,15 @@ object Harness {
 }
 
 /**
- * B6: sidecar [text] after [restamped], as if a person read every signed clause again. For fixtures and edits whose
- * subject is not the fingerprint; a text that does not parse is returned unchanged.
+ * B6: sidecar [text] as if a person read every signed clause again and stamped it. [restamped] clears a stale note, so
+ * the stale fingerprints are removed first. For fixtures and edits whose subject is not the fingerprint; a text that
+ * does not parse is returned unchanged.
  */
 fun rereviewed(text: String): String =
     try {
-        restamped("fixture.kv", text).first
+        val lines = text.split("\n").toMutableList()
+        restamped("fixture.kv", text).second.filter { it.cleared }.forEach { lines[it.line - 1] = lines[it.line - 1].replace(" sha256 \"${it.old}\"", "") }
+        restamped("fixture.kv", lines.joinToString("\n")).first
     } catch (e: SidecarException) {
         text
     }

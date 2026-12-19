@@ -13,7 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * `kv verify` exit codes (DESIGN-v0.md 8.3, Q7): 0 PROVEN, 1 FAILED, 2 usage error, 3 INCOMPLETE, 4 ERROR.
+ * `kv verify` exit codes (DESIGN-v0.md 8.3, Q7): 0 PROVEN, 1 FAILED, 2 usage error, 3 INCOMPLETE, 4 ERROR, 5 PROVEN with --draft.
  * The cases that run Silicon fail, not skip, without it.
  */
 class VerifyCliTest {
@@ -113,13 +113,26 @@ class VerifyCliTest {
         assertEquals(4, signed, signedErr)
         assertTrue("error[unreviewed]" in signedErr, signedErr)
         val (exit, out, err) = verify("core", "--draft")
-        assertEquals(0, exit, out + err)
+        // Not 0: CI must not take an unsigned spec for a proof.
+        assertEquals(5, exit, out + err)
         assertEquals("DRAFT: not signed; the verdict counts for nothing", out.lines()[0], out)
         assertTrue("module: PROVEN" in out.lines()[1], out)
+        assertTrue(out.lines().any { it.startsWith("Unsigned clauses (") && it.endsWith("): ends_only_if P3a of unLock") }, out)
         // --draft belongs to verify, resolve, lower and emit (DESIGN-E E3: a client sidecar is a draft until signed).
         val cp = listOf("--classpath", ReqShield.classpath.joinToString(File.pathSeparator), "--kotlinc", ReqShield.kotlincArgs.joinToString(" "))
         assertEquals(0, kv(listOf("emit", "--draft", "--root", ws.root.path) + cp + listOf("--out", File(dir, "draft.vpr").path, File(ws.specs, "keylocallock.core.kv").path)).first)
         assertEquals(2, kv(listOf("mutation-sites", "--draft", "--root", ws.root.path, File(ws.specs, "keylocallock.core.kv").path)).first)
+    }
+
+    @Test
+    fun `--draft changes the exit code of PROVEN only - a FAILED draft is exit 1`() {
+        Silicon.check(Silicon.defaultHome())
+        ws.editKotlin("coroutine", "existing.token == token && ", "")
+        val (exit, out, err) = verify("coroutine", "--draft")
+        assertEquals(1, exit, out + err)
+        assertTrue("module: FAILED" in out.lines()[1], out)
+        // Every clause of the signed sidecar has its note.
+        assertTrue("Unsigned clauses" !in out, out)
     }
 
     @Test

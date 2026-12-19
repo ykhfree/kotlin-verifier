@@ -1191,3 +1191,18 @@ decl := ...
 6. 서명: 메모 3개의 문구를 바꾸고(`entry_lease`, `tryLock`과 `sweep`의 P3a) probe의 지문을 다시 찍었다. 문구는 메인 세션이 사용자 결정을 풀어 쓴 것이고, 사용자가 확인했다 (2026-11-03).
 7. 바꾼 것: `specs/reqshield/keylocallock.common.kv`, gate 목표 모델 `effect_ghost/target.vpr`, 테스트 기대값. 도구 코드는 바꾸지 않았다.
 8. 작성 규칙: 이 sidecar에 새 probe를 쓸 때는 시각 값에 `<= Long.MAX_VALUE` 전제를 단다. 그렇지 않으면 모든 action이 PROVEN이어도 probe가 FAILED다. 모델의 `now`가 무한 정수이기 때문이다. P3a의 `now > Long.MAX_VALUE` 쪽은 실제 시계에서 일어나지 않는다.
+
+### 10.20 서명은 사람이 읽은 글만 덮는다 (2026-12-19, 사용자 승인)
+
+문제 (리뷰에서 측정):
+1. 절을 `true`로 약하게 고친 뒤 `kv spec restamp`를 부르면 서명이 유효해졌다. 이전 검토자의 이름과 날짜도 남았다.
+2. `kv verify --draft`의 PROVEN은 첫 줄이 "the verdict counts for nothing"인데 종료 코드가 0이었다.
+3. `review intent`가 없는 sidecar에서는 `ensures`를 약하게 고쳐도 오류가 없고, 보고서도 그 절에 서명이 없다고 알리지 않았다.
+
+고친 것:
+1. `kv spec restamp`: 글이 바뀐 메모는 지문을 다시 찍지 않고 지운다. `review intent`가 없으면 발급 규칙과 허용 절만 오류가 되고, 나머지 절은 3번의 줄에 나온다. 지문이 없는 메모에는 지문을 찍는다. 사람이 새 메모를 쓴 다음 부르는 순서다. 10.15의 "지금 텍스트의 지문으로 다시 찍고"를 대신한다.
+2. `kv verify --draft`: PROVEN이면 종료 코드가 5다. FAILED(1), INCOMPLETE(3), ERROR(4)는 그대로다.
+3. 보고서의 `Unsigned clauses` 줄이 메모가 없는 의도 절을 모두 싣는다.
+4. `aicode.py`: 맞춤이 서명된 글을 바꾸면 그 메모가 지워진다. 그래서 그 사본은 `kv verify --draft`로 검증하고, 지운 메모를 `tool.cleared_notes`에 기록한다. `--draft`는 서명 검사만 바꾸고 증명할 프로그램은 바꾸지 않으므로, 판정은 같아야 한다. 실제 하네스 실행으로 측정하지는 않았다. hole 작업의 agent는 보고서 첫 줄에서 `DRAFT`를 본다. `TASK.md`가 그 뜻을 설명한다. 10.15의 `tool.restamped`를 대신한다.
+
+보장하지 않는 것: `module`, `source`, `state`, `use`, `operation`의 대상, `free` 줄은 어떤 메모도 덮지 않는다. 그리고 지문은 누구나 계산할 수 있다. 그래서 도구는 서명한 주체가 사람인지 확인하지 못한다. 사람의 승인은 저장소의 규칙(CODEOWNERS와 보호된 브랜치)으로 강제해야 한다.

@@ -70,12 +70,13 @@ private const val USAGE = """usage:
       As emit, then runs Silicon once and prints the report (DESIGN-v0.md 5.8). If a FAILED action fails only at
       hole conjuncts (MI_INV_i), a second Silicon run checks its other ensures without them (the property check):
       the action is FAILED (property) or FAILED (invariant only). With --draft (a DESIGN-C.md draft), an intent
-      clause without a 'reviewed' note is no error, and the report starts with DRAFT. VIPER_HOME or --viper-home
+      clause without a 'reviewed' note is no error, the report starts with DRAFT, and PROVEN is exit 5, not 0: no
+      person signed the spec. VIPER_HOME or --viper-home
       names a Viper release's tools directory. Budget: --assert-timeout (assert and check timeout, default 20000 ms) and
       --wall-seconds (default 300). Exit 0 PROVEN, 1 FAILED, 2 usage error, 3 INCOMPLETE (an unsupported
       construct, or no answer on whether the preconditions contradict each other), 4 ERROR (a compile
       error, a sidecar error, a W1-W16 violation, a missing Silicon, an abnormal Silicon run, or an action whose
-      preconditions contradict each other).
+      preconditions contradict each other), 5 PROVEN with --draft.
       A client module (DESIGN-E 6.7) gets the client report: a row per entry, task and loop, and per property ID
       PROVEN or FAILED; if the first run fails, one more run per property gives the full failing set (DESIGN-E 5.2).
   kv mutation-sites --root DIR [--classpath CP] [--kotlinc "ARGS"] SIDECAR.kv
@@ -104,11 +105,13 @@ private const val USAGE = """usage:
       empty-scope; with an `exclude`: error stale-exclude and three warnings. Exit 0 if no error, 2 usage error, 4 if
       a check reports an error or the sidecar has a syntax error.
   kv spec restamp SIDECAR.kv...
-      Rewrites each file with every `reviewed` note stamped with the fingerprint of its subject as it is now (intent
-      clauses, the vocabulary, scope and exclude; trusted declarations keep theirs), and prints each note it changed.
-      This re-signs without a person: it is for copies whose edits are declared elsewhere, such as the binding
-      adaptations of scripts/aicode.py (AI-CODE.md 6.1). Exit 0, 2 usage error, 4 if a file has a syntax error (no
-      file is written then).
+      Brings the `reviewed` notes of each file in line with their text (intent clauses, the vocabulary, scope and
+      exclude; trusted declarations keep theirs) and prints each note it changed. If the text changed after its note
+      was stamped, the note is cleared: no person read the new text. Where a note is required (every intent clause under
+      `review intent`, else issue rules and allowance clauses), kv verify then needs --draft until a person writes one;
+      elsewhere the report lists the clause as unsigned. A note without a fingerprint gets one, so a person reads the
+      clause, writes the note, and runs this again. Exit 0, 2 usage error, 4 if a file has a syntax error (no file is
+      written then).
   kv spec check [--root DIR [--classpath CP] [--kotlinc "ARGS"]] --snapshot DIR [--cells FILE] [--draft]
                 [--out DIR] [--viper-home DIR] [--assert-timeout MS] [--wall-seconds N] [--assume-fact F] SIDECAR.kv
       Checks a sidecar before a person sees it (DESIGN-C.md 7.1, 4.1): the sidecar checks (with --draft, an
@@ -324,10 +327,16 @@ private fun emit(
     return 0
 }
 
-/** `kv verify` exit codes (DESIGN-v0.md 8.3, Q7), so that CI and the M8 script need not read the report. */
-private fun verdictExit(verdict: ModuleVerdict): Int =
+/**
+ * `kv verify` exit codes (DESIGN-v0.md 8.3, Q7), so that CI and the M8 script need not read the report. The PROVEN of a
+ * [draft] is not success: no person signed the spec.
+ */
+private fun verdictExit(
+    verdict: ModuleVerdict,
+    draft: Boolean = false,
+): Int =
     when (verdict) {
-        ModuleVerdict.PROVEN -> 0
+        ModuleVerdict.PROVEN -> if (draft) 5 else 0
         ModuleVerdict.FAILED -> 1
         ModuleVerdict.INCOMPLETE -> 3
         ModuleVerdict.ERROR -> 4
@@ -356,7 +365,7 @@ private fun verify(
         if (draft) out.println(DRAFT_LINE)
         out.print(report.render())
         out.println("Viper program: ${vpr.path}")
-        return verdictExit(report.verdict)
+        return verdictExit(report.verdict, draft)
     }
     val report =
         try {
@@ -368,7 +377,7 @@ private fun verify(
     if (draft) out.println(DRAFT_LINE)
     out.print(report.render())
     out.println("Viper program: ${vpr.path}")
-    return verdictExit(report.verdict)
+    return verdictExit(report.verdict, draft)
 }
 
 /** `kv mutation-sites`: the sites of the module file, then those of each library trusted fun, compiled on its own. */
@@ -512,8 +521,12 @@ private fun spec(
             for ((file, result) in results) {
                 val (text, changed) = result
                 if (changed.isNotEmpty()) file.writeText(text)
-                changed.forEach { out.println("${file.path}:${it.line}: restamped ${it.what}: sha256 ${it.old?.let { o -> "\"$o\"" } ?: "none"} -> \"${it.new}\"") }
-                out.println("kv spec restamp: ${file.path}: ${changed.size} note(s) restamped")
+                changed.forEach {
+                    val did = if (it.cleared) "cleared the note of ${it.what}: its text changed after the review, sha256 \"${it.old}\" -> \"${it.new}\"" else "stamped the note of ${it.what}: sha256 \"${it.new}\""
+                    out.println("${file.path}:${it.line}: $did")
+                }
+                val (cleared, stamped) = changed.partition { it.cleared }
+                out.println("kv spec restamp: ${file.path}: ${cleared.size} note(s) cleared, ${stamped.size} note(s) stamped")
             }
             0
         }

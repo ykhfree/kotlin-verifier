@@ -208,7 +208,7 @@ run() {
     echo "REJECTED: the edit of @HOLE_FILE@ is not accepted (reasons above)."
     return 6
   fi
-  perl -e 'alarm shift; exec @ARGV' @TIMEOUT@ "$KV" verify --root "$H/root" --classpath @CLASSPATH@ --kotlinc @KOTLINC@ \
+  perl -e 'alarm shift; exec @ARGV' @TIMEOUT@ "$KV" verify @DRAFT@--root "$H/root" --classpath @CLASSPATH@ --kotlinc @KOTLINC@ \
     --out "$A/model.vpr" "$A/@SIDECAR@"
   code=$?
   [ "$code" = 142 ] && echo "TIME LIMIT: the verifier did not finish in @TIMEOUT@ s."
@@ -222,7 +222,8 @@ echo "call $n $(date +%T) exit=$code" >> "$H/calls.log"
 echo "(call $n of $BUDGET used)"
 exit "$code"
 """
-HOLE_EXITS = {0: "PROVEN", 1: "FAILED", 2: "USAGE ERROR", 3: "INCOMPLETE", 4: "ERROR", 6: "REJECTED", 142: "TIME LIMIT"}
+# Of the recorded runs, so 5 is kv's PROVEN with --draft: a refused call (exit 5) is not recorded as an attempt.
+HOLE_EXITS = {0: "PROVEN", 1: "FAILED", 2: "USAGE ERROR", 3: "INCOMPLETE", 4: "ERROR", 5: "PROVEN", 6: "REJECTED", 142: "TIME LIMIT"}
 
 TASK_MD = """# Task: write the inductive invariant MI_INV
 
@@ -256,7 +257,8 @@ The hole is Viper text over the vocabulary the specification already uses, for e
 
 ## Reading the output of verify.sh
 
-- `module: PROVEN`: done.
+- `module: PROVEN`: done. A first line `DRAFT: not signed ...` is about who read the specification, not about your
+  hole: with it, `module: PROVEN` is also done, and the exit code is 5.
 - An action `FAILED (property)`: a property of the specification fails in that action, from a state that
   satisfies the current hole. A hole that rules out that state may remove the failure.
 - An action `FAILED (invariant only)`: only the hole fails in that action; no property fails in one step from a
@@ -829,14 +831,15 @@ def adapt(texts, bindings):
     return texts
 
 
-def restamp(kv, files):
-    """Runs `kv spec restamp` on FILES; the lines that name each note it re-signed."""
+def clear_notes(kv, files):
+    """Runs `kv spec restamp` on FILES, which clears the note of each clause an adaptation changed; its lines that name
+    the cleared notes."""
     if not files:
         return []
     code, out, err = run([kv, "spec", "restamp"] + files, TOOL_TIMEOUT)
     if code != 0:
         raise ScriptError("kv spec restamp exited %s: %s" % (code, (err or out).strip()))
-    return [l for l in out.splitlines() if ": restamped " in l]
+    return [l for l in out.splitlines() if ": cleared the note of " in l]
 
 
 def parse_tool(code, out, err, base):
@@ -892,9 +895,9 @@ def cmd_tool(env, args):
     spec = os.path.join(base, "spec")
     for name, text in texts.items():
         write(os.path.join(spec, name), text)
-    # A `class` adaptation edits the signed vocabulary (DESIGN-C.md 10.14), so the copy is re-signed for the declared
-    # adaptations; the signed original does not change (AI-CODE.md 6.1).
-    restamped = restamp(env.kv, [os.path.join(spec, n) for n in texts if texts[n] != originals[n]])
+    # A `class` adaptation edits the signed vocabulary (DESIGN-C.md 10.14), so no person signed that text: the
+    # note is cleared in the copy, and kv verify runs with --draft. The signed original does not change.
+    cleared = clear_notes(env.kv, [os.path.join(spec, n) for n in texts if texts[n] != originals[n]])
     # The implementation goes where the (adapted) first `source` names it, KeyLock.kt where the second does.
     original_sources = SOURCE.findall(read(os.path.join(env.specs, SIDECAR)))
     sources = SOURCE.findall(texts[SIDECAR])
@@ -909,12 +912,14 @@ def cmd_tool(env, args):
     os.makedirs(os.path.dirname(os.path.join(root, sources[0])), exist_ok=True)
     shutil.copy(impl, os.path.join(root, sources[0]))
     command = mutants.kv_command(env.kv, "verify", root, env.classpath, env.kotlinc, os.path.join(base, "out", "model.vpr"), os.path.join(spec, SIDECAR))
+    if cleared:
+        command.insert(command.index("verify") + 1, "--draft")
     start = time.time()
     code, out, err = run(command, TOOL_TIMEOUT)
     result = parse_tool(code, out, err, base)
     result["seconds"] = round(time.time() - start, 1)
     result["adaptations"] = [" ".join(b) for b in bindings]
-    result["restamped"] = restamped
+    result["cleared_notes"] = cleared
     logs = env.logs_dir(args.id)
     write(os.path.join(logs, "tool.report"), (out + ("\n--- stderr ---\n" + err if err.strip() else "")).replace(base + os.sep, ""))
     shutil.rmtree(os.path.join(logs, "tool-spec"), ignore_errors=True)
@@ -977,7 +982,7 @@ def cmd_hole_task(env, args):
     classpath = os.pathsep.join(copy_files([p for p in env.classpath.split(os.pathsep) if p], os.path.join(env.work, "lib", "verify-classpath")))
     verify_sh = (VERIFY_SH.replace("@HARNESS@", q(harness)).replace("@KV@", q(kv_copy(env))).replace("@BUDGET@", str(HOLE_BUDGET))
                  .replace("@CLASSPATH@", q(classpath)).replace("@KOTLINC@", q(env.kotlinc)).replace("@TIMEOUT@", str(TOOL_TIMEOUT))
-                 .replace("@SIDECAR@", SIDECAR).replace("@HOLE_FILE@", HOLE_FILE))
+                 .replace("@DRAFT@", "--draft " if tool.get("cleared_notes") else "").replace("@SIDECAR@", SIDECAR).replace("@HOLE_FILE@", HOLE_FILE))
     write(os.path.join(task, "verify.sh"), verify_sh, executable=True)
     write(os.path.join(task, "TASK.md"), TASK_MD.replace("{budget}", str(HOLE_BUDGET)))
     update(env, args.id, hole=None)

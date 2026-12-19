@@ -101,7 +101,7 @@ class SpecPipelineScriptTest {
             |    print("      Postcondition of tryLock might not hold: sidecar ends_only_if tryLock_ends_only_expired keylocallock.common.kv:80:3")
             |print("  action unLock   KeyLocalLock.kt:209:9   PROVEN")
             |print("  init PROVEN · probe PROVEN")
-            |sys.exit(0 if proven else 1)
+            |sys.exit(5 if proven else 1)
             |
             """.trimMargin(),
         )

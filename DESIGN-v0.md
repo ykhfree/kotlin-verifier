@@ -1123,7 +1123,7 @@ L3 연결 자리 (v0에서는 구현하지 않음):
 | M5/M6 Q2, Q6 | 받아들인다: backed 필드는 issue 규칙이 `carried(S, k, <result>)`로 정하는 frozen 필드다. issue 값의 산술은 v0에서 `+`, `-`뿐이다 |
 | M5/M6 Q3, Q4 | stray 메서드 이름은 5.5 표에 적었다. hole 분할: 최상위에 `||`, `==>`, `<==>`, `?:`, 괄호 없는 `forall`/`exists`/`let`이 있으면 나누지 않는다. 조각의 이름은 바로 앞 주석 줄이고, 없으면 가장 가까운 앞 조각의 이름이다 |
 | M5/M6 Q5 | 보고서의 "경쟁 읽기 → 자유 값" 연결은 v0에서 뺀다 (5.8 예시를 고쳤다). KVIR에 출처 사슬을 더하는 것은 보고서 한 줄을 위한 기계 장치다 |
-| M5/M6 Q7 | `kv verify` 종료 코드: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE (모순된 전제 검사에 답이 없는 경우 포함, 5.4), 4 ERROR (컴파일 오류, sidecar 오류, W 위반, Silicon 비정상 포함). CI와 M8 스크립트가 보고서 문구를 읽지 않아도 된다 |
+| M5/M6 Q7 | `kv verify` 종료 코드: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE (모순된 전제 검사에 답이 없는 경우 포함, 5.4), 4 ERROR (컴파일 오류, sidecar 오류, W 위반, Silicon 비정상 포함), 5 `--draft`로 PROVEN (2026-12-19 추가). CI와 M8 스크립트가 보고서 문구를 읽지 않아도 된다 |
 | M7 편집 면 | LLM은 sidecar의 `hole MI_INV """..."""` 문자열만 고친다. 검사기는 고치기 전후의 sidecar를 비교한다: hole 문자열 밖은 바이트 단위로 같아야 하고, 안에는 금지어가 없어야 하고 (spike `e3_harness.py`의 규칙), hole은 4.2의 EXPR로 파싱되어야 한다. `.vpr`의 marker 사이를 고치는 방식은 쓰지 않는다: emitter가 hole을 조각으로 나누므로 LLM이 나눈 형태를 써야 하고, sidecar가 원본이라는 원칙과도 어긋난다 |
 | 다음 작업 순서 | SB1/SB2 수정 → Q3/Q5/Q7 코드 → M8(두 변형) → M7 → M9. M8이 v0 완료 조건이고, sidecar의 hole은 이미 채워져 있으므로 M8은 M7에 기대지 않는다 |
 | v0 검증 (메인 세션) | 테스트 246개, 두 gate exit 0, `./gradlew mutantsReqShield` 22회 불일치 0 (84 s). 원본·SB5·SB5b·R1·R2는 두 변형 모두 PROVEN, SB1-SB4·SB6·E4는 FAILED. M9 INFO는 정확히 161:49, 213:44, 104:49. `kv hole check`는 hole 안 `inhale`과 hole 밖 편집을 위치와 함께 거부한다 |

@@ -42,6 +42,7 @@ class ClientVerifyTest {
         for (a in listOf("A1 errors-are-fatal: on", "A2 lock-calls-return: off", "A3 accepted-tasks-run: on", "A4 throwing-release-ends-obligation: on", "A5 throwing-acquire-takes-nothing: on")) {
             assertTrue("  $a" in text, text)
         }
+        assertTrue("Unsigned clauses" !in text, text)
     }
 
     @Test

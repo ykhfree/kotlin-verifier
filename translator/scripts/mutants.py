@@ -658,8 +658,8 @@ SUITES = {
         lambda u: COROUTINE_FILE, client=True),
 }
 
-# `kv verify` exit codes (DESIGN-v0.md 8.3, Q7).
-VERDICTS = {0: "PROVEN", 1: "FAILED", 3: "INCOMPLETE", 4: "ERROR"}
+# `kv verify` exit codes (DESIGN-v0.md 8.3, Q7). 5 is PROVEN with --draft: only spec.py and aicode.py pass it.
+VERDICTS = {0: "PROVEN", 1: "FAILED", 3: "INCOMPLETE", 4: "ERROR", 5: "PROVEN"}
 
 # A FAILED action row ends with its sub-status in parentheses: property, invariant only, ... A reserve step (DESIGN-D.md
 # 6.7) has a row like an action's: `step reserve OPERATION`.

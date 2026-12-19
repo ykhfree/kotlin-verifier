@@ -290,6 +290,7 @@ fun ClientReport.render(): String {
     }
     line("Tool facts: ${ClientIds.TOOL_FACTS.joinToString()} (from the obligation, its creates and consumes calls, the spawns and the loops)")
     line("Spec to review: ${specToReview(sidecar, module)}")
+    unsignedClauses(sidecar)?.let { line(it) }
     line("Assumptions (not checked by Silicon):")
     val assumed = sidecar.assumes.map { it.id.text }.toSet()
     CLIENT_ASSUMPTIONS.forEach { (id, name) ->

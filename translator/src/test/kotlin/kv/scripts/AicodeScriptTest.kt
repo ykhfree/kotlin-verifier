@@ -55,7 +55,7 @@ class AicodeScriptTest {
 
     /**
      * A fake kv install. `kv hole ...` and `kv spec ...` run the real CLI. `kv verify` prints [failedReport] (exit 1), or [provenReport]
-     * (exit 0) if the hole holds the text MARK-PROVEN or the root's KeyLocalLock.kt still checks the token. In mode
+     * (exit 0, or 5 with --draft, as kv does) if the hole holds the text MARK-PROVEN or the root's KeyLocalLock.kt still checks the token. In mode
      * "binding" it fails to bind (exit 4) until the sidecar says `local currentTime`, and then proves. In the modes
      * "unanswered" and "unsupported" it prints an INCOMPLETE report (exit 3), only the second with an unsupported
      * construct. Every call is logged to kv.log.
@@ -92,7 +92,7 @@ class AicodeScriptTest {
                 |checks_token = os.path.exists(impl) and "existing.token == token" in open(impl).read()
                 |proven = "$mode" == "binding" or "MARK-PROVEN" in common or checks_token
                 |sys.stdout.write(open(os.path.join(d, "proven.report" if proven else "failed.report")).read())
-                |sys.exit(0 if proven else 1)
+                |sys.exit((5 if "--draft" in sys.argv else 0) if proven else 1)
                 |
                 """.trimMargin(),
             )
@@ -278,8 +278,9 @@ class AicodeScriptTest {
         assertEquals(coroutine.replace("source \"$IMPL\"", "source \"impl/KeyLocalLock.kt\""), File(work, "tool/B/spec/keylocallock.coroutine.kv").readText())
         assertEquals(renamed, File(work, "tool/B/root/impl/KeyLocalLock.kt").readText())
         assertFalse(File(work, "tool/B/root/$IMPL").exists())
-        // A local and a source line are signed by no note, so nothing is re-signed.
-        assertEquals("[]", field("B", "tool", "restamped"))
+        // A local and a source line are signed by no note, so no note is cleared, and kv verify checks the signatures.
+        assertEquals("[]", field("B", "tool", "cleared_notes"))
+        assertEquals("verify --root", kvLog().last())
         // Any other form is refused, and so is an adaptation that matches no `free ... = local` line.
         bindings.writeText("state m = locks\n")
         val (other, otherOut) = aicode("tool", "B")
@@ -293,15 +294,18 @@ class AicodeScriptTest {
         assertEquals("1", field("B", "binding_adaptations"))
         val placed = common.replace("class LockInfo = KeyLocalLock.LockInfo", "class LockInfo = LockInfo")
         assertTrue(placed != common)
-        // The class line is signed vocabulary (DESIGN-C.md 10.14): the copy is re-signed for it, and only the
-        // vocabulary note's fingerprint differs from the adapted text. The real sidecar checks then pass on the copy.
+        // The class line is signed vocabulary (DESIGN-C.md 10.14), and no person read the adapted one: the copy loses the
+        // vocabulary note and nothing else, the real sidecar checks take it as a draft only, and kv verify gets --draft.
         val copy = File(work, "tool/B/spec/keylocallock.common.kv").readText()
-        val vocabularySha = Regex("""(review vocabulary\n  reviewed "[^"]*" sha256 ")([0-9a-f]{16})""")
-        assertTrue(copy != placed)
-        assertEquals(vocabularySha.replace(placed) { it.groupValues[1] }, vocabularySha.replace(copy) { it.groupValues[1] })
-        assertEquals(emptyList(), checkSidecar(SidecarLoader.load(File(work, "tool/B/spec/keylocallock.coroutine.kv"))))
-        val restamped = field("B", "tool", "restamped")
-        assertTrue("restamped the vocabulary" in restamped && restamped.count { it == ',' } == 0, restamped)
+        val vocabularyNote = Regex("""(review vocabulary\n)  reviewed "[^"]*" sha256 "[0-9a-f]{16}"""")
+        assertTrue(vocabularyNote.containsMatchIn(placed))
+        assertEquals(vocabularyNote.replace(placed) { it.groupValues[1] }, copy.lines().joinToString("\n") { it.ifBlank { "" } })
+        val adapted = SidecarLoader.load(File(work, "tool/B/spec/keylocallock.coroutine.kv"))
+        assertEquals(listOf("unreviewed"), checkSidecar(adapted).map { it.code })
+        assertEquals(emptyList(), checkSidecar(adapted, draft = true))
+        val cleared = field("B", "tool", "cleared_notes")
+        assertTrue("cleared the note of the vocabulary" in cleared && "\\n" !in cleared, cleared)
+        assertEquals("verify --draft", kvLog().last())
         bindings.writeText("class Missing LockInfo\n")
         val (noClass, noClassOut) = aicode("tool", "B")
         assertTrue(noClass == 2 && "matches 0 places" in noClassOut, noClassOut)
@@ -410,6 +414,25 @@ class AicodeScriptTest {
         assertEquals("20", File(work, "holes/H/harness/calls.count").readText().trim())
         // A second build of a task that has calls needs --force.
         assertEquals(1, aicode("hole-task", "H").first)
+    }
+
+    @Test
+    fun `the hole task of an adapted copy verifies it as a draft, and exit 5 counts as PROVEN`() {
+        env(fakeKv("failed"))
+        collected("D", sb1)
+        File(results, "impl/D/bindings.txt").writeText("class LockInfo LockInfo\n")
+        assertEquals(0, aicode("tool", "D").first)
+        assertEquals("\"FAILED (hole pending)\"", field("D", "final_verdict"))
+        val (built, builtOut) = aicode("hole-task", "D")
+        assertEquals(0, built, builtOut)
+        val common = File(work, "holes/D/task/keylocallock.common.kv")
+        common.writeText(common.readText().replace("  0 <= S.seq &&", "  // MARK-PROVEN\n  0 <= S.seq &&"))
+        val (e, o) = run(File(work, "holes/D/task/verify.sh").path)
+        assertEquals(5, e, o)
+        assertEquals("verify --draft", kvLog().last())
+        assertEquals(0, aicode("hole-outcome", "D").first)
+        assertEquals("[\"PROVEN\"]", field("D", "hole", "statuses"))
+        assertEquals("\"PROVEN (new hole)\"", field("D", "final_verdict"))
     }
 
     @Test

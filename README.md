@@ -228,7 +228,8 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    - aspect 캐시 모양이면 `examples/session-cache/session-cache.kv`를 복사해서 이름을 바꾼다. 바꿀 곳은 `module`, `source`, `state`의 필드 이름, `class`, `trusted fun`, `operation`이다.
    - `source`에는 대상 코드가 참조하는 같은 모듈의 파일이 모두 들어가야 한다. 그래서 보통 `src/main/kotlin` 같은 폴더를 준다. 파일 하나만 주면 다른 파일의 클래스를 찾지 못해 컴파일이 실패한다.
    - L1 토큰 프로토콜과 L3 client 프로토콜은 이름만 바꿔서는 안 된다. 상태, 토큰 형식, 성질을 그 구현에 맞게 다시 써야 한다. 참고할 sidecar는 `specs/reqshield/keylocallock.core.kv`(L1, `keylocallock.common.kv`를 include한다)와 `specs/reqshield/reqshield.core.kv`(L3)다. 문법은 `DESIGN-v0.md`(L1)와 `DESIGN-E.md`(L3)에 있다. 이 두 모양의 따라하기는 아직 없다.
-   - 참고 sidecar는 `review intent` 아래에 있다. 그래서 의도 절마다 `source` 줄과 서명(`reviewed`)이 필요하다. 서명하기 전에는 `kv resolve`, `kv lower`, `kv verify`에 `--draft`를 붙이면 서명 없는 의도 절이 오류가 아니다.
+   - `review intent`가 없으면 `ensures`와 `invariant`는 서명 없이도 통과한다. 이 절을 `true`로 약하게 고쳐도 PROVEN이다. 보고서의 `Unsigned clauses` 줄이 서명 없는 절을 싣는다. 예제의 sidecar도 이 경우다.
+   - 참고 sidecar는 `review intent` 아래에 있다. 그래서 의도 절마다 `source` 줄과 서명(`reviewed`)이 필요하다. 서명하기 전에는 `kv resolve`, `kv lower`, `kv verify`에 `--draft`를 붙이면 서명 없는 의도 절이 오류가 아니다. 이때 `kv verify`의 PROVEN은 exit code가 0이 아니라 5다.
 6. `trusted fun`의 `reviewed` 줄에서 `sha256 "..."`을 뺀 채로 이름을 묶는다.
 
    ```bash
@@ -279,7 +280,7 @@ kv spec snapshot | stale | restamp | check | cells   # 자연어 명세 → side
 
 ## 판정 읽기
 
-`kv verify`의 exit code: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE (미지원 구문, 또는 모순된 전제 검사에 답이 없음), 4 ERROR (컴파일 오류, sidecar 오류, 규칙 위반, Silicon 없음, Silicon 비정상 실행, action의 전제가 서로 모순).
+`kv verify`의 exit code: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE (미지원 구문, 또는 모순된 전제 검사에 답이 없음), 4 ERROR (컴파일 오류, sidecar 오류, 규칙 위반, Silicon 없음, Silicon 비정상 실행, action의 전제가 서로 모순), 5 `--draft`로 PROVEN (서명 전이므로 성공이 아니다).
 
 판정 규칙 (`DESIGN-v0.md` 5.8):
 
@@ -298,6 +299,17 @@ PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 �
 5. 로그와 거부 카운터는 모델 상태에 영향이 없다.
 
 상태 필드가 `private`이면 도구는 모듈 파일만 감사한다. `internal`이면 같은 소스 세트(`src/main` 등)의 모든 파일을 감사해야 한다. `source`에서 빠진 `.kt` 파일이나 `.java` 파일이 있으면 판정은 INCOMPLETE다. 보고서의 `Audited files` 줄이 감사한 파일과 도구가 찾아본 폴더를 싣는다.
+
+### 서명이 보장하는 것과 보장하지 않는 것
+
+서명(`reviewed "<메모>" sha256 "<지문>"`)은 글이 검토 뒤에 바뀌었는지만 알려 준다. 누가 서명했는지는 확인하지 못한다. 지문은 누구나 계산할 수 있다. AI agent도 마찬가지다.
+
+서명이 덮는 글은 의도 절(발급 규칙, `ensures`, 허용 절, `invariant`, `lemma`, probe 등), 어휘(`type`, `class` 등), `scope`, `exclude`, `trusted` 선언이다. 이름을 묶는 줄(`module`, `source`, `state`, `use`, `operation`의 대상 함수, `free`)은 덮지 않는다. 이 줄을 고치면 다른 필드나 함수를 증명할 수 있지만 `stale-review`는 나지 않는다. 사람이 diff로 확인해야 한다.
+
+1. 서명된 글을 고치면 `stale-review` 오류가 난다.
+2. `kv spec restamp`는 그 글의 메모를 지운다. 이전 검토자는 새 글을 읽지 않았기 때문이다. `review intent`가 있으면 그 절은 `unreviewed` 오류가 된다. `review intent`가 없으면 발급 규칙과 허용 절만 오류다. 나머지 절은 통과하고, 보고서의 `Unsigned clauses` 줄에 나온다.
+3. 사람이 새 글을 읽고 `reviewed "<이름 날짜: 뜻>"`을 쓴다. 다시 `kv spec restamp`를 실행하면 지문이 붙는다.
+4. 사람의 승인은 저장소에서 강제한다. 예: GitHub의 CODEOWNERS에 `*.kv`를 넣고, 보호된 브랜치에서 code owner의 승인을 요구한다.
 
 ## 자연어 명세에서 sidecar 만들기
 
