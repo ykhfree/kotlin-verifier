@@ -34,13 +34,20 @@ internal fun sourceSetOf(
     return dir
 }
 
+/** The source sets of the audited files of [index]: the directories that may hold another writer of an internal field. */
+private fun sourceSets(index: FirIndex): List<File> = index.all.map { sourceSetOf(it.path, it.packageDirective.packageFqName.asString()) }.distinct()
+
+/** The .java files that cannot hold a statement. */
+private val DECLARATION_FILES = setOf("module-info.java", "package-info.java")
+
 /** What the module audit read: the files of [index], named relative to the source set of the module file. */
 internal fun auditScope(
     index: FirIndex,
     internal: List<String>,
 ): AuditScope {
-    val base = sourceSetOf(index.file.path, index.file.packageDirective.packageFqName.asString())
-    return AuditScope(internal.isNotEmpty(), index.all.map { it.path.relativeTo(base).invariantSeparatorsPath })
+    val sets = sourceSets(index)
+    val searched = if (internal.isEmpty()) emptyList() else sets.map { it.path }
+    return AuditScope(index.all.map { it.path.relativeTo(sets.first()).invariantSeparatorsPath }, searched)
 }
 
 /**
@@ -54,10 +61,11 @@ internal fun unaudited(
 ): Diagnostic? {
     val state = ctx.state.firstOrNull { it.name in internal } ?: return null
     val audited = ctx.index.all.map { it.path }.toSet()
-    val sets = ctx.index.all.map { sourceSetOf(it.path, it.packageDirective.packageFqName.asString()) }.distinct()
     val missing =
-        sets.flatMap { set -> set.walk().filter { it.isFile && it.extension in setOf("kt", "java") && it.canonicalFile !in audited }.map { it.relativeTo(set).invariantSeparatorsPath } }
-            .distinct().sorted()
+        sourceSets(ctx.index).flatMap { set ->
+            set.walk().filter { it.isFile && it.extension in setOf("kt", "java") && it.name !in DECLARATION_FILES && it.canonicalFile !in audited }
+                .map { it.relativeTo(set).invariantSeparatorsPath }
+        }.distinct().sorted()
     if (missing.isEmpty()) return null
     return Diagnostic(
         "U${state.pos.line}_${state.pos.col}",

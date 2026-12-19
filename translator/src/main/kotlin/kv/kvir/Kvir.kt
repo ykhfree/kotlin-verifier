@@ -87,12 +87,13 @@ data class Module(
 )
 
 /**
- * The files the module audit read, the module file first (DESIGN-B.md 2.1 rule 6). [internal] is true if a state field
- * is internal, so that the audit needs every main source file of the Gradle module.
+ * The [files] the module audit read, the module file first (DESIGN-B.md 2.1 rule 6). If a state field is internal, the
+ * audit needs every main source file of the Gradle module, and [searched] holds the directories where the tool looked
+ * for unread ones; it is empty if every state field is private.
  */
 data class AuditScope(
-    val internal: Boolean,
     val files: List<String>,
+    val searched: List<String>,
 )
 
 sealed interface StateVar {

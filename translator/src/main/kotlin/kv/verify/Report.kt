@@ -358,7 +358,7 @@ fun Report.render(): String {
         line("  Init: the ghost records are allocated by an inhale with no record issued$reserved (trusted)")
     }
     module.audit?.let { a ->
-        val why = if (a.internal) "a state field is internal, so the audit needs every main source file of the module" else "the state fields are private, so the audit needs the module file only"
+        val why = if (a.searched.isEmpty()) "the state fields are private, so the audit needs the module file only" else "a state field is internal, so the tool looked for unread source files in ${a.searched.joinToString()}"
         line("Audited files ($why): ${a.files.joinToString()}")
     }
     // Q5 (DESIGN-v0.md 8.3): v0 lists the racy reads without linking them to the free values that hold them.

@@ -297,7 +297,7 @@ PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 �
 4. `trusted fun`의 계약은 사람이 본문을 읽고 확인했다.
 5. 로그와 거부 카운터는 모델 상태에 영향이 없다.
 
-상태 필드가 `private`이면 도구는 모듈 파일만 감사한다. `internal`이면 같은 소스 세트(`src/main` 등)의 모든 파일을 감사해야 한다. `source`에서 빠진 `.kt` 파일이나 `.java` 파일이 있으면 판정은 INCOMPLETE다. 보고서의 `Audited files` 줄이 감사한 파일을 싣는다.
+상태 필드가 `private`이면 도구는 모듈 파일만 감사한다. `internal`이면 같은 소스 세트(`src/main` 등)의 모든 파일을 감사해야 한다. `source`에서 빠진 `.kt` 파일이나 `.java` 파일이 있으면 판정은 INCOMPLETE다. 보고서의 `Audited files` 줄이 감사한 파일과 도구가 찾아본 폴더를 싣는다.
 
 ## 자연어 명세에서 sidecar 만들기
 

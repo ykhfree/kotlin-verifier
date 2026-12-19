@@ -158,8 +158,8 @@ FIR이 보여 준 사실 (core-spring, 측정):
 5. 인스턴스가 여럿이면 모듈도 여럿이다. 성질은 인스턴스마다 성립한다. Spring은 `@Import(ReqShieldAspect::class)`(`LibAutoConfiguration.kt`)로 context마다 bean 하나를 만든다.
 6. 감사 범위 (v0 2.14 확장): state 필드가 `private`이면 그 클래스의 파일을 감사한다. `internal`이면 그 Gradle 모듈의 main 소스 전체를 감사한다. `protected`나 `public`이면 UNSUPPORTED다.
    `reqShieldMap`은 `internal`이므로 sidecar의 `source`가 디렉터리 `core-spring/src/main/kotlin`을 가리킨다.
-   도구는 이 범위를 확인한다 (`lower/AuditScope.kt`). 감사한 파일이 속한 소스 세트에 감사하지 않은 `.kt`나 `.java` 파일이 있으면 UNSUPPORTED로 적고, 모듈은 INCOMPLETE다. 도구는 `.java` 파일을 읽지 못한다.
-   소스 세트는 `src/<세트>/kotlin`이나 `src/<세트>/java` 배치이면 `src/<세트>`다. 다른 배치이면 파일의 폴더에서 패키지 이름의 끝과 같은 경로를 뺀 폴더다. 빌드가 따로 등록한 소스 폴더와 생성된 소스는 도구가 찾지 못한다. 사람이 보고서의 `Audited files` 줄로 확인한다.
+   도구는 이 범위를 확인한다 (`lower/AuditScope.kt`). 감사한 파일이 속한 소스 세트에 감사하지 않은 `.kt`나 `.java` 파일이 있으면 UNSUPPORTED로 적고, 모듈은 INCOMPLETE다. 도구는 `.java` 파일을 읽지 못한다. 문장을 담을 수 없는 `module-info.java`와 `package-info.java`는 세지 않는다.
+   소스 세트는 `src/<세트>/kotlin`이나 `src/<세트>/java` 배치이면 `src/<세트>`다. 다른 배치이면 파일의 폴더에서 패키지 이름의 끝과 같은 경로를 뺀 폴더다. 같은 모듈의 다른 소스 세트(KMP, Android variant), 빌드가 따로 등록한 소스 폴더, 생성된 소스는 도구가 찾지 못한다. 사람이 보고서의 `Audited files` 줄로 확인한다.
    test 소스도 `internal`을 볼 수 있다. 세 모듈의 test는 `reqShieldMap`을 읽기만 한다 (`size`, `get`, `isEmpty`, 측정: grep). test 소스는 감사하지 않고, 보고서의 가정 목록에 싣는다 (9.1절 UB6).
 
 ### 2.2 key 타입과 값 클래스
@@ -455,7 +455,7 @@ method <op>(S: Ref, k: <Key>, <named free values...>) returns (<result>: <T>, ex
 1. "Spec to review"에 `set-once`, `fresh`/`throws` 주장, `reviewed` 문구를 더한다.
 2. "Assumptions"에 더한다: `set-once` map의 경쟁 읽기 계약, `Method.equals`를 `==`로 둠, test 소스를 감사하지 않음(`internal` 필드), 생성자의 효과(3.4절의 사람 검토).
 3. `MI_OWN` 실패는 "map 값이 이 모듈이 만든 객체가 아니거나, 두 key가 한 객체를 공유한다"로 보고한다. 이 Aspect에서는 `CLAUDE.md:27`의 "per annotated method"다.
-4. "Audited files" 줄에 감사한 파일을 모두 싣는다 (2.1절 규칙 6).
+4. "Audited files" 줄에 감사한 파일과 도구가 찾아본 폴더를 모두 싣는다 (2.1절 규칙 6).
 
 ### 5.6 바뀌지 않는 것
 

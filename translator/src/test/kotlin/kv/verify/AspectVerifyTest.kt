@@ -75,7 +75,7 @@ class AspectVerifyTest {
         val text = report.render()
         assertEquals(ModuleVerdict.INCOMPLETE, report.verdict, text)
         assertEquals(listOf(Verdict.PROVEN), report.rows.map { it.verdict }.distinct(), text)
-        assertTrue(text.lines().any { it.startsWith("Audited files (a state field is internal") && it.endsWith(": Aspect.kt") }, text)
+        assertTrue(text.lines().any { it == "Audited files (a state field is internal, so the tool looked for unread source files in ${d.canonicalPath}): Aspect.kt" }, text)
         assertTrue(text.lines().any { it.startsWith("Unsupported: state m is internal") && "Wipe.java" in it }, text)
         assertEquals(ModuleVerdict.PROVEN, f.verified().verdict)
     }

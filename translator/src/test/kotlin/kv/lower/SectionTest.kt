@@ -473,11 +473,11 @@ class SectionTest {
 
     @Test
     fun `a Kotlin or Java file beside an internal state map that the audit did not read makes the module incomplete`() {
-        val m = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("Wipe.kt", "legacy/Wipe.java", "notes.md")
+        val m = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("Wipe.kt", "legacy/Wipe.java", "notes.md", "module-info.java", "legacy/package-info.java")
         assertTrue(m.incomplete)
         val message = m.unsupportedMessages().single()
         assertTrue("state m is internal" in message && "not audited: Wipe.kt, legacy/Wipe.java (" in message, message)
-        assertEquals(AuditScope(internal = true, files = listOf("Aspect.kt", "Other.kt")), m.audit)
+        assertEquals(AuditScope(files = listOf("Aspect.kt", "Other.kt"), searched = listOf(File(dir, "f${n - 1}").canonicalPath)), m.audit)
         assertEquals(emptyList(), checkWellFormed(m))
     }
 
@@ -486,8 +486,8 @@ class SectionTest {
         val private = AspectFixture(mapDecl = "private val shieldMap = ConcurrentHashMap<Method, Shield>()").loweredBeside("Wipe.kt", "Wipe.java")
         assertEquals(emptyList(), private.unsupportedMessages())
         assertTrue(!private.incomplete)
-        assertEquals(AuditScope(internal = false, files = listOf("Aspect.kt")), private.audit)
-        val full = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("notes.md")
+        assertEquals(AuditScope(files = listOf("Aspect.kt"), searched = emptyList()), private.audit)
+        val full = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("notes.md", "module-info.java")
         assertEquals(emptyList(), full.unsupportedMessages())
         assertTrue(!full.incomplete)
     }
