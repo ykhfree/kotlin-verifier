@@ -87,6 +87,15 @@ data class BranchProbe(
 )
 
 /**
+ * The `refute false` at the start of action method [action] in the branch reachability program, at Viper line [line].
+ * If it holds, the preconditions of the method contradict each other, so every proof of the method is vacuous.
+ */
+data class EntryProbe(
+    val line: Int,
+    val action: String,
+)
+
+/**
  * One sidecar clause of the contract of [action] (an operation name or `stray action <id>`): an allowance clause,
  * written or default, or an ensures, in emitted order. [index] counts from 0 per action; [pos] is null for a default
  * clause. [range] holds its lines.
@@ -101,8 +110,8 @@ data class EmittedClause(
 
 /**
  * The Viper text, its position table and its methods. [warnings] are for the report (DESIGN-v0.md 5.4). [branches]
- * are the refute probes of a reachability program, empty in the verified program. [clauses] are the sidecar clauses
- * of the action methods that the text holds.
+ * and [entries] are the refute probes of a reachability program, empty in the verified program. [clauses] are the
+ * sidecar clauses of the action methods that the text holds.
  */
 data class Emitted(
     val text: String,
@@ -111,6 +120,7 @@ data class Emitted(
     val warnings: List<String>,
     val branches: List<BranchProbe> = emptyList(),
     val clauses: List<EmittedClause> = emptyList(),
+    val entries: List<EntryProbe> = emptyList(),
 ) {
     /** The innermost range that contains the Viper position (DESIGN-v0.md 5.7 step 2), or null. */
     fun sourceAt(

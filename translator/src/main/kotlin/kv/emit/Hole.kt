@@ -25,7 +25,7 @@ private val QUANTIFIERS = setOf("forall", "exists", "let")
  */
 fun splitHole(hole: HoleDecl): List<HoleConjunct> {
     val text = hole.text
-    val whole = Vexpr(text, hole.textPos)
+    val whole = hole.expr
     val cuts = mutableListOf<Int>()
     var weaker = false
     var depth = 0

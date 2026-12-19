@@ -121,7 +121,7 @@ data class Report(
     val sidecarErrors: List<SidecarError>,
     val warnings: List<String>,
     val seconds: Double?,
-    /** The branch reachability check (M9, INFO only); null if it did not run. */
+    /** The branch reachability check (M9); null if it did not run. */
     val reach: Reachability? = null,
     /** The property check (pass 2); null if it did not run. */
     val propertyCheck: PropertyCheck? = null,
@@ -224,6 +224,30 @@ fun buildReport(
     val finalRows = if (error != null) rows.map { if (it.verdict == Verdict.PROVEN) it.copy(verdict = Verdict.ERROR) else it } else rows
     return Report(module, sidecar, verdict, finalRows, error, outside, emptyList(), emitted.warnings, seconds)
 }
+
+/**
+ * Adds the branch reachability check [reach]. Contradictory preconditions prove every postcondition, so the PROVEN row
+ * of a vacuous action becomes ERROR. If a failure already made the module FAILED, it stays FAILED. Otherwise the module
+ * is ERROR, and no row may read PROVEN, as in [buildReport]: lemmas and reserve steps assume the same MI.
+ */
+fun Report.withReachability(reach: Reachability): Report {
+    if (reach.vacuous.isEmpty()) return copy(reach = reach)
+    val failed = verdict == ModuleVerdict.FAILED
+    val checked =
+        rows.map {
+            when {
+                it.verdict != Verdict.PROVEN -> it
+                it.kind in ACTIONS && it.label in reach.vacuous -> it.copy(verdict = Verdict.ERROR, note = VACUOUS)
+                failed -> it
+                else -> it.copy(verdict = Verdict.ERROR)
+            }
+        }
+    if (failed) return copy(rows = checked, reach = reach)
+    val reason = "the preconditions of ${reach.vacuous.joinToString()} contradict each other"
+    return copy(rows = checked, reach = reach, verdict = ModuleVerdict.ERROR, error = error ?: reason)
+}
+
+private const val VACUOUS = "its preconditions (MI and the trusted contracts) contradict each other, so its proof is vacuous"
 
 /** The report of a module that was not emitted: ERROR for [reason], with the sidecar errors if any. */
 fun notEmittedReport(
@@ -347,6 +371,7 @@ fun Report.render(): String {
         val head = "Branch reachability (INFO, not part of any verdict; DESIGN-v0.md 5.4):"
         if (r.notChecked != null) {
             line("$head not checked: ${r.notChecked}")
+            line("Contradictory preconditions (ERROR if found; DESIGN-v0.md 5.4): not checked, for the same reason")
         } else {
             line("$head ${r.probed} branch(es) probed, ${r.unreachable.size} unreachable")
             r.unreachable.forEach { b -> line("  INFO unreachable branch: ${b.action} ${at(b.pos)} ${b.what}") }
@@ -444,7 +469,8 @@ fun specToReview(
  * Binds the ghost rules, checks W1-W14, emits the program to [vpr], runs Silicon once and reports (DESIGN-v0.md
  * 5.6-5.8). A sidecar the emitter rejects, or a W1-W14 violation (a tool defect), is ERROR without a Silicon run.
  * Next to it, the branch reachability clone (5.4 item 4, M9) goes to `<vpr>.reach.vpr` and runs at the same time
- * as a second Silicon process; its result is INFO in the report and changes no verdict.
+ * as a second Silicon process. Its unreachable branches are INFO; contradictory preconditions are ERROR
+ * ([withReachability]).
  * If some FAILED actions failed only at hole conjuncts ([holeOnly]), the property check (pass 2) emits the program
  * without their hole ensures to `<vpr>.pass2.vpr` and runs Silicon on it once ([withPropertyCheck]). Its budget is
  * [pass2Budget]; only a test sets it, to force a pass-2 timeout.
@@ -489,7 +515,7 @@ fun verify(
                 val run2 = Silicon.run(pass2File, home, pass2Budget, skipProbes(pass2))
                 report.withPropertyCheck(pass2, classify(run2, pass2Budget), run2.seconds)
             }
-        return checked.copy(reach = reachability(clone, cloneRun.get(), budget))
+        return checked.withReachability(reachability(clone, cloneRun.get(), budget))
     } finally {
         pool.shutdownNow()
     }

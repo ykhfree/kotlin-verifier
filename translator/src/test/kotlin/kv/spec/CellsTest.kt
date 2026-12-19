@@ -235,6 +235,21 @@ class CellsTest {
     }
 
     @Test
+    fun `the expressions of a cell must parse as sidecar expressions`() {
+        val sidecar = SidecarLoader.load(File(specDir, "keylocallock.coroutine.kv"))
+        fun errors(
+            assume: String,
+            outcome: String,
+        ) = checkCells(
+            sidecar,
+            parseCells("t.cells", "cell X(k: Key, now: Int) {\n  ok := unLock(k, t = NULL)\n  assume $assume\n  outcome no: $outcome\n}\n"),
+        ).map { it.code to it.pos.line }
+        assertEquals(emptyList(), errors("now > 0", "!ok"))
+        assertEquals(listOf("expression" to 3), errors("[false, true]", "!ok"))
+        assertEquals(listOf("expression" to 4), errors("now > 0", "[false, true]"))
+    }
+
+    @Test
     fun `kv spec cells - to stdout, to a file, usage errors and a sidecar error`() {
         val sidecar = File(specDir, "keylocallock.coroutine.kv").path
         val (code, out, _) = kv("spec", "cells", sidecar)

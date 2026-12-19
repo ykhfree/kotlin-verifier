@@ -61,6 +61,29 @@ class CheckTest {
     }
 
     @Test
+    fun `every expression the emitter copies into the program must parse, wherever it stands`() {
+        // Each place, and an edit that puts an expression there which is false when assumed and true when checked.
+        val bad = "[false, true]"
+        val edits =
+            mapOf(
+                "hole" to ("hole MI_INV \"\"\"" to "hole MI_INV \"\"\" $bad &&"),
+                "invariant" to ("invariant P2: " to "invariant P2: $bad && "),
+                "lemma" to ("lemma P3c: " to "lemma P3c: $bad && "),
+                "ensures" to ("ensures progress_owner: " to "ensures progress_owner: $bad && "),
+                "ends_only_if" to ("ends_only_if P3a: qt == t" to "ends_only_if P3a: $bad && qt == t"),
+                "unbacked_only_if" to ("unbacked_only_if P3b: " to "unbacked_only_if P3b: $bad && "),
+                "trusted ensures" to ("ensures rej ==> limit != 0" to "ensures $bad && rej ==> limit != 0"),
+                "probe requires" to ("requires timeout > 0 && now" to "requires $bad && timeout > 0 && now"),
+                "probe assert" to ("  assert !ok2" to "  assert $bad && !ok2"),
+                "probe argument" to ("ok := unLock(k, t = t1)" to "ok := unLock(k, t = $bad)"),
+            )
+        for ((place, edit) in edits) {
+            val errors = check(edit.first, edit.second).filter { it.code == "expression" }
+            assertEquals(listOf(lineOf(bad)), errors.map { it.pos.line }, "$place: $errors")
+        }
+    }
+
+    @Test
     fun `an issue rule names the operation result`() {
         val errors = check("issue res { gKey", "issue out { gKey")
         assertEquals("unknown-name", errors.single().code)

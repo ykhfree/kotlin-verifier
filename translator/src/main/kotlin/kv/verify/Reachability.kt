@@ -4,22 +4,25 @@ import kv.emit.BranchProbe
 import kv.emit.Emitted
 
 /**
- * The result of the branch reachability check (DESIGN-v0.md 5.4 item 4, M9). It is INFO only: no verdict reads it.
- * [unreachable] are the branches whose `refute false` held, so no execution under MI reaches them. [notChecked]
- * says why the run gave no answer; [note] says what may make a branch look unreachable.
+ * The result of the branch reachability check (DESIGN-v0.md 5.4 item 4, M9). [unreachable] are the branches whose
+ * `refute false` held, so no execution under MI reaches them; they are INFO only, and no verdict reads them. [vacuous]
+ * are the actions whose preconditions contradict each other; they change the verdict ([withReachability]).
+ * [notChecked] says why the run gave no answer; [note] says what may make a branch look unreachable.
  */
 data class Reachability(
     val probed: Int,
     val unreachable: List<BranchProbe>,
     val notChecked: String? = null,
     val note: String? = null,
+    val vacuous: List<String> = emptyList(),
 )
 
 /**
  * Reads the Silicon [run] of the reachability program [emitted] (5.7 table, M9 row): each "Refute holds in all
- * cases or could not be reached" error marks its probe unreachable. A killed or abnormal run, a prover timeout, or a
- * refute error that maps to no probe leaves the check without an answer. Other verification errors (failures that
- * the verified program reports too) are kept as a note: after one of them, a branch may look unreachable.
+ * cases or could not be reached" error marks its branch unreachable, or the action of its entry probe vacuous. A
+ * killed or abnormal run, a prover timeout, or a refute error that maps to no probe leaves the check without an
+ * answer. Other verification errors (failures that the verified program reports too) are kept as a note: after one of
+ * them, a branch may look unreachable.
  */
 fun reachability(
     emitted: Emitted,
@@ -40,8 +43,10 @@ fun reachability(
     if (errors.any { it.isTimeout }) return none("a prover query was canceled")
     val (refutes, others) = errors.partition { it.isRefute }
     if (others.any { !it.isVerification }) return none("Silicon reported a parse, type or consistency error")
-    val byLine = emitted.branches.associateBy { it.line }
-    val unreachable = refutes.map { e -> byLine[e.line] ?: return none("a refute at Viper line ${e.line} is no branch probe") }
+    val lines = refutes.map { it.line }.toSet()
+    val unreachable = emitted.branches.filter { it.line in lines }
+    val vacuous = emitted.entries.filter { it.line in lines }
+    (lines - unreachable.map { it.line } - vacuous.map { it.line }).firstOrNull()?.let { return none("a refute at Viper line $it is no branch probe or entry probe") }
     val note = others.takeIf { it.isNotEmpty() }?.let { "the clone also reported ${it.size} other error(s); a branch after one of them may look unreachable" }
-    return Reachability(probed, unreachable.sortedBy { it.line }, note = note)
+    return Reachability(probed, unreachable, note = note, vacuous = vacuous.map { it.action })
 }

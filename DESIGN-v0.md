@@ -564,6 +564,12 @@ KIND        := "set-once" | "frozen" | "ends"
 FTYPE       := "Semaphore" | "AtomicBoolean" | "Long" | NAME [ "?" ]
 VEXPR       := Viper expression text; continuation lines are indented deeper than the first line.
                Inside `issue { ... }` a VEXPR ends at `;` or at the closing `}`.
+               It must parse as an EXPR.
+EXPR        := OPERAND { BINOP OPERAND } [ "?" EXPR ":" EXPR ]
+OPERAND     := { "!" | "-" } ( NUMBER | QUANT | ( NAME | CALL | "(" EXPR ")" ) { "." NAME | "[" EXPR "]" } )
+QUANT       := ( "forall" | "exists" ) NAME ":" NAME { "," NAME ":" NAME } "::" { "{" EXPR { "," EXPR } "}" } EXPR
+CALL        := ( "old" | "has" | "carried" | "domain" | the name of a ghost record ) "(" EXPR { "," EXPR } ")"
+BINOP       := "<==>" | "==>" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%" | "in"
 ```
 
 의도적인 제한:
@@ -571,6 +577,7 @@ VEXPR       := Viper expression text; continuation lines are indented deeper tha
 2. `probe`의 `requires`는 시나리오만 좁히고 모델은 좁히지 않으므로 허용한다.
 3. 짧은 Kotlin 이름(KNAME)은 모듈 객체, 바깥 클래스, 패키지 순서로 찾는다. 다른 패키지의 함수는 FQN을 쓴다.
 4. Kotlin 타입이 `String` 또는 `String?`인 자유 값은 추상 타입을 적어야 한다 (`free t: Token = param token`). 다른 타입의 자유 값에는 적을 수 없다. 이 표기는 2.13의 추론에 고정점으로 들어간다. 코드의 추론과 다르면 sidecar 오류다. 이유: 코드가 그 값을 sidecar 필드와 비교하지 않으면 추론이 타입을 정하지 못한다. "AI가 토큰 비교를 지운" 코드(SB1, SB2)가 바로 그 경우이고, 도구는 그 코드를 FAILED로 보고해야 한다.
+5. 식은 위 EXPR 문법으로만 쓴다 (`sidecar/ExprGrammar.kt`, 오류 코드 `expression`). emitter는 식의 원문을 Viper 프로그램에 그대로 넣는다. 그런데 Viper에는 가정할 때와 검사할 때 뜻이 다른 식이 있다. `[false, true]`는 `requires`에서 `false`이고 `ensures`에서 `true`다. hole이 이 식이면 모든 action이 PROVEN이 된다 (측정 2026-12-19: 토큰 비교를 지운 KeyLocalLock도 PROVEN이었다). 그래서 금지할 식을 나열하지 않고 허용할 식을 정한다. Viper 프로그램을 만드는 명령(`kv emit`, `kv verify`, `kv spec check`)과 `kv resolve`, `kv lower`가 모든 식을 검사한다. `kv hole check`는 hole을 검사한다. 식은 도구가 만드는 매크로 이름(`HIST`, `GHOST_PERMS` 등)을 쓸 수 없다. hole과 `invariant` 안의 `old`는 이 문법이 아니라 Silicon이 거부한다 (ERROR: 사전조건에 `old`를 쓸 수 없다). client 모듈의 식은 client emitter가 따로 파싱한다 (DESIGN-E 6.2).
 
 ### 4.3 신뢰 모델 표 (도구 내장 항목)
 
@@ -924,7 +931,8 @@ KVIR 문장의 출력:
 3. `probe`: sidecar 시나리오를 Viper로 옮긴다. 이름 붙은 인자를 연산의 파라미터 순서로 바꾼다. 이름 없는 자유 값은 시나리오에 나오지 않는다.
    - probe의 단언은 연산의 진행 조건(`ensures progress_*`)으로만 증명된다. 진행 조건은 사람이 sidecar에 쓴다. 도구가 만들지 않는다. 진행 조건이 없으면 probe는 공허해질 수 있으므로, 도구는 probe가 쓰는 연산에 `progress_*`가 하나도 없으면 경고한다.
 4. 선택(M9): 분기 도달성. action 메서드를 복제하고 분기마다 `refute false`를 넣은 별도 파일을 만든다.
-   - 결과는 INFO다. 판정에 영향을 주지 않는다.
+   - 분기의 결과는 INFO다. 판정에 영향을 주지 않는다.
+   - 각 메서드의 첫 문장에도 `refute false`를 넣는다. 이 refute가 성립하면 그 action의 전제(MI와 신뢰 계약)가 서로 모순이고, 증명은 공허하다. 그 action이 PROVEN이면 ERROR로 바꾼다. 모듈도 ERROR가 되고, 다른 PROVEN 행도 ERROR가 된다. 단, 이미 FAILED인 모듈은 FAILED로 남고 모순인 action의 행만 바뀐다. 복제본의 실행이 답을 주지 못하면 판정을 바꾸지 않고, 보고서에 검사하지 못했다고 적는다. 본문 중간에서 가정하는 신뢰 계약의 모순은 이 검사가 찾지 못한다.
    - 측정: KeyLocalLock coroutine에서 도달 불가로 나온 분기는 세 CAS 실패 분기뿐이다. 이 보고는 SB5, SB5b가 왜 동치인지 사용자에게 바로 보여 준다.
 5. spike 교훈: init과 probe는 귀납성을 확인하지 않는다. 귀납성은 action 메서드의 증명이 확인한다. 보고서는 이 사실을 판정 옆에 적는다.
 
@@ -965,7 +973,8 @@ emitter는 Viper 텍스트를 만들면서 위치 표를 쓴다: `(vprLine, vprC
 | `Postcondition of <m> might not hold` | `ensures` 절 한 줄 | sidecar 성질 ID와 위치, 또는 `MI_INV_i`의 앞 주석, 또는 `HIST`. action의 Kotlin 위치를 함께 적는다 |
 | `Assert might fail` | 도구가 낸 `assert` | 템플릿 부수 조건이면 Kotlin 템플릿 위치. set-once이면 sidecar `issue` 위치와 action 위치. probe이면 sidecar probe 줄 |
 | `Assignment might fail`, `insufficient permission` | 본문 문장 | Kotlin 문장 위치. 원인은 보통 `MI_OWN`이나 frontend 결함이다 |
-| `Refute holds in all cases` (M9) | `refute` | INFO: 도달할 수 없는 Kotlin 분기 |
+| `Refute holds in all cases` (M9) | 분기의 `refute` | INFO: 도달할 수 없는 Kotlin 분기 |
+| `Refute holds in all cases` (M9) | action 첫 문장의 `refute` | ERROR: action의 전제가 서로 모순이다 (5.4) |
 | 타입·파싱·일관성 오류 (`duplicate identifier` 등) | sidecar 식 또는 출력 | sidecar 위치. 출력 쪽이면 도구 결함. 판정은 ERROR |
 
 측정한 근거:
@@ -995,8 +1004,8 @@ Branch reachability (INFO, not part of any verdict): 25 branch(es) probed, 3 unr
 
 | 대상 | 판정 |
 |---|---|
-| action | PROVEN (그 메서드에 오류 없음, 실행 정상 종료), FAILED (오류 1개 이상), UNSUPPORTED (출력 안 함), ERROR (실행 비정상) |
-| 모듈 | PROVEN: 모든 action, init, lemma, probe가 PROVEN. FAILED: 하나라도 FAILED. INCOMPLETE: FAILED는 없고 UNSUPPORTED가 있음. ERROR: 실행 비정상 |
+| action | PROVEN (그 메서드에 오류 없음, 실행 정상 종료), FAILED (오류 1개 이상), UNSUPPORTED (출력 안 함), ERROR (실행 비정상, 또는 전제가 서로 모순: 5.4) |
+| 모듈 | PROVEN: 모든 action, init, lemma, probe가 PROVEN. FAILED: 하나라도 FAILED. INCOMPLETE: FAILED는 없고 UNSUPPORTED가 있음. ERROR: 실행 비정상, 또는 FAILED는 없고 전제가 모순인 action이 있음 |
 
 INCOMPLETE 규칙의 이유: 모델링하지 않은 action이 MI를 깰 수 있다. 그래서 다른 action의 증명은 "모델링한 action만 있을 때"의 증명일 뿐이다.
 
@@ -1044,7 +1053,7 @@ feature-developer가 순서대로 구현한다. 각 마일스톤은 수락 테�
 | M6 | ghost binder (END, ISSUE, 권한 기본값, set-once, HIST) | 1. 이름 없는 compute를 하나 더한 fixture(조건 없이 entry 삭제) → 기본 `ends_only_if false`로 FAILED. 2. 같은 토큰을 다시 발급하는 fixture → set-once 검사 실패. 3. 생성한 HIST가 목표 모델의 HIST와 같다 | 1-2 |
 | M7 | `MI_INV` hole 흐름 (skeleton 출력, hole 검사, 채택, 진단용 분할) | 1. `MI_INV = true` skeleton은 검증에 실패한다. 2. hole 검사기가 hole 밖 편집과 금지어(`assume`, `inhale` 등)를 거부한다 (spike `e3_harness.py` 테스트 이식). 3. 4.4절 hole을 채택하면 검증된다 | 1 |
 | M8 | Kotlin 변이 스크립트, 두 변형 end-to-end | PHASE1 완료 조건 1-5. 6절 표의 판정이 모두 나온다 | 1-2 |
-| M9 | 분기 도달성 보고 (`kv verify`가 항상 실행, INFO) | coroutine에서 도달 불가 분기가 정확히 161:49, 213:44, 104:49의 CAS 실패 분기다 | 0.5-1 |
+| M9 | 분기 도달성 보고 (`kv verify`가 항상 실행. 분기는 INFO, 모순인 전제는 ERROR) | coroutine에서 도달 불가 분기가 정확히 161:49, 213:44, 104:49의 CAS 실패 분기다 | 0.5-1 |
 | 합계 | M0-M8 | | 15.5-25 (추정) |
 
 참고:
@@ -1115,7 +1124,7 @@ L3 연결 자리 (v0에서는 구현하지 않음):
 | M5/M6 Q3, Q4 | stray 메서드 이름은 5.5 표에 적었다. hole 분할: 최상위에 `||`, `==>`, `<==>`, `?:`, 괄호 없는 `forall`/`exists`/`let`이 있으면 나누지 않는다. 조각의 이름은 바로 앞 주석 줄이고, 없으면 가장 가까운 앞 조각의 이름이다 |
 | M5/M6 Q5 | 보고서의 "경쟁 읽기 → 자유 값" 연결은 v0에서 뺀다 (5.8 예시를 고쳤다). KVIR에 출처 사슬을 더하는 것은 보고서 한 줄을 위한 기계 장치다 |
 | M5/M6 Q7 | `kv verify` 종료 코드: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE, 4 ERROR (컴파일 오류, sidecar 오류, W 위반, Silicon 비정상 포함). CI와 M8 스크립트가 보고서 문구를 읽지 않아도 된다 |
-| M7 편집 면 | LLM은 sidecar의 `hole MI_INV """..."""` 문자열만 고친다. 검사기는 고치기 전후의 sidecar를 비교한다: hole 문자열 밖은 바이트 단위로 같아야 하고, 안에는 금지어가 없어야 한다 (spike `e3_harness.py`의 규칙). `.vpr`의 marker 사이를 고치는 방식은 쓰지 않는다: emitter가 hole을 조각으로 나누므로 LLM이 나눈 형태를 써야 하고, sidecar가 원본이라는 원칙과도 어긋난다 |
+| M7 편집 면 | LLM은 sidecar의 `hole MI_INV """..."""` 문자열만 고친다. 검사기는 고치기 전후의 sidecar를 비교한다: hole 문자열 밖은 바이트 단위로 같아야 하고, 안에는 금지어가 없어야 하고 (spike `e3_harness.py`의 규칙), hole은 4.2의 EXPR로 파싱되어야 한다. `.vpr`의 marker 사이를 고치는 방식은 쓰지 않는다: emitter가 hole을 조각으로 나누므로 LLM이 나눈 형태를 써야 하고, sidecar가 원본이라는 원칙과도 어긋난다 |
 | 다음 작업 순서 | SB1/SB2 수정 → Q3/Q5/Q7 코드 → M8(두 변형) → M7 → M9. M8이 v0 완료 조건이고, sidecar의 hole은 이미 채워져 있으므로 M8은 M7에 기대지 않는다 |
 | v0 검증 (메인 세션) | 테스트 246개, 두 gate exit 0, `./gradlew mutantsReqShield` 22회 불일치 0 (84 s). 원본·SB5·SB5b·R1·R2는 두 변형 모두 PROVEN, SB1-SB4·SB6·E4는 FAILED. M9 INFO는 정확히 161:49, 213:44, 104:49. `kv hole check`는 hole 안 `inhale`과 hole 밖 편집을 위치와 함께 거부한다 |
 | SB1/SB2 수정 | 원인 (A): 코드가 `token`을 sidecar 필드와 비교하지 않으면 추상 타입이 정해지지 않았다. 4.2 제한 4의 표기로 고친다. 원인 (B): action 밖 선언을 action 안 노드로 표시해 W14가 깨졌다. lowering에서 고쳤고, 같은 경로(`Long?`, 모델 밖 클래스)에 fixture를 더했다 |

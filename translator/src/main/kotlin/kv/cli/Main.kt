@@ -73,7 +73,8 @@ private const val USAGE = """usage:
       clause without a 'reviewed' note is no error, and the report starts with DRAFT. VIPER_HOME or --viper-home
       names a Viper release's tools directory. Budget: --assert-timeout (assert and check timeout, default 20000 ms) and
       --wall-seconds (default 300). Exit 0 PROVEN, 1 FAILED, 2 usage error, 3 INCOMPLETE, 4 ERROR (a compile
-      error, a sidecar error, a W1-W16 violation, a missing Silicon or an abnormal Silicon run).
+      error, a sidecar error, a W1-W16 violation, a missing Silicon, an abnormal Silicon run, or an action whose
+      preconditions contradict each other).
       A client module (DESIGN-E 6.7) gets the client report: a row per entry, task and loop, and per property ID
       PROVEN or FAILED; if the first run fails, one more run per property gives the full failing set (DESIGN-E 5.2).
   kv mutation-sites --root DIR [--classpath CP] [--kotlinc "ARGS"] SIDECAR.kv
@@ -83,9 +84,10 @@ private const val USAGE = """usage:
   kv hole skeleton SIDECAR.kv OUT.kv
       Writes a copy of SIDECAR.kv (the file that holds `hole MI_INV`) whose hole is `true` (M7).
   kv hole check BEFORE.kv AFTER.kv
-      Accepts AFTER only if it equals BEFORE outside the hole text and its hole has no forbidden word (assume,
-      inhale, exhale, refute, method, function, predicate, axiom, domain, field, import). Exit 0 accepted,
-      1 rejected (each reason with its AFTER.kv line and column).
+      Accepts AFTER only if it equals BEFORE outside the hole text, its hole has no forbidden word (assume,
+      inhale, exhale, refute, method, function, predicate, axiom, domain, field, import), and its hole parses as a
+      sidecar expression (DESIGN-v0.md 4.2). kv verify makes the last check too. Exit 0 accepted, 1 rejected (each
+      reason with its AFTER.kv line and column).
   kv spec snapshot --out DIR NAME=FILE...
       Splits each FILE into blocks with anchors and fingerprints (DESIGN-C.md 5.2): a .kt file gives its KDoc, a
       .xhtml file is a Confluence storage value (C6, 10.8; NAME conf:<page id>), a .jira.json file is a Jira issue

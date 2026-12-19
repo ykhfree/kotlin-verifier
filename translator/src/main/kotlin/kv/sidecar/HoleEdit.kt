@@ -5,7 +5,8 @@ package kv.sidecar
 
 /**
  * Statements and constructs that would let the hole assume what the module must prove. The list is the
- * checker's of spike/e3/e3_harness.py; text after `//` on a line is a comment and is not searched.
+ * checker's of spike/e3/e3_harness.py; text after `//` on a line is a comment and is not searched. The list gives a
+ * clear message for these words. It is not complete: [grammarError] decides what a hole may hold.
  */
 private val FORBIDDEN = Regex("""\b(assume|inhale|exhale|refute|import|method|function|predicate|axiom)\b|\bdomain\s+\w+\s*\{|\bfield\s+\w+\s*:""")
 
@@ -57,8 +58,10 @@ fun holeSkeleton(
 
 /**
  * Checks an edit of the hole (spike e3 rules): [after] must equal [before] byte for byte outside the hole text, and
- * the hole of [after] must hold no forbidden word outside comments. Returns the reasons to reject the edit, each at
- * its position in [afterFile]; an empty list accepts it. Throws [SidecarException] if [before] has no single hole.
+ * the hole of [after] must hold no forbidden word outside comments and must parse as a sidecar expression. The ghost
+ * records it may call are those that [after] declares. The emitter parses the loop hole of a client module
+ * (DESIGN-E 6.2), so this check searches only its words. Returns the reasons to reject the edit, each at its position
+ * in [afterFile]; an empty list accepts it. Throws [SidecarException] if [before] has no single hole.
  */
 fun checkHoleEdit(
     beforeFile: String,
@@ -88,9 +91,12 @@ fun checkHoleEdit(
     }
     // Comments become spaces, so a match offset is a position in the hole.
     val hole = after.substring(new).replace(Regex("//[^\n]*")) { " ".repeat(it.value.length) }
-    return FORBIDDEN.findAll(hole).map { m ->
+    val forbidden = FORBIDDEN.findAll(hole).map { m ->
         SidecarError(posOf(afterFile, after, new.first + m.range.first), "hole-forbidden", "the hole uses '${m.value.trim()}'; a hole may not assume, inhale, exhale or refute, nor declare methods, functions, predicates, axioms, domains, fields or imports")
     }.toList()
+    if (forbidden.isNotEmpty()) return forbidden
+    val sidecar = parseSidecar(afterFile, after)
+    return sidecar.holes.filter { it.loop == null }.mapNotNull { grammarError(it.expr, sidecar.ghosts) }
 }
 
 /** The first offset where [a] and [b] differ; the shorter length if one is a prefix of the other. */

@@ -1,9 +1,11 @@
 package kv.verify
 
 import kv.emit.Emitted
+import kv.emit.MethodKind
 import kv.emit.Workspace
 import kv.emit.emitViper
 import kv.emit.lowerReqShield
+import kv.lower.AspectFixture
 import kv.lower.bindGhosts
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -15,8 +17,8 @@ import kotlin.test.assertTrue
 /**
  * M9 (DESIGN-v0.md 5.4 item 4, section 7): the branch reachability clone, how its Silicon run is read (fake runs),
  * and, with Silicon, the acceptance test: on the coroutine variant the unreachable branches are exactly the CAS
- * failures at 161:49, 213:44 and 104:49. The result is INFO and changes no verdict. The Silicon tests fail, not
- * skip, without Silicon.
+ * failures at 161:49, 213:44 and 104:49. An unreachable branch is INFO and changes no verdict; contradictory
+ * preconditions of an action are ERROR. The Silicon tests fail, not skip, without Silicon.
  */
 class ReachabilityTest {
     @TempDir
@@ -39,12 +41,14 @@ class ReachabilityTest {
     }
 
     @Test
-    fun `the clone opens each branch with refute false and has no postconditions, init, lemma or probe`() {
+    fun `the clone opens each method and each branch with refute false and has no postconditions, init, lemma or probe`() {
         val c = clone("coroutine")
         assertEquals(listOf("tryLock", "unLock", "sweep"), c.methods.map { it.name })
         val text = c.text
         assertTrue(text.lines().none { it.trim().startsWith("ensures") } && "method init" !in text && "method probe" !in text && "method lemma" !in text, text)
-        assertEquals(c.branches.size, text.lines().count { it.trim().startsWith("refute false") })
+        assertEquals(c.entries.size + c.branches.size, text.lines().count { it.trim().startsWith("refute false") })
+        assertEquals(listOf("tryLock", "unLock", "sweep"), c.entries.map { it.action })
+        for (e in c.entries) assertEquals(listOf("{", "refute false"), text.lines().subList(e.line - 2, e.line).map { it.trim().substringBefore("  //") }, e.action)
         for (b in c.branches) assertTrue(text.lines()[b.line - 1].trim().startsWith("refute false"), "probe ${b.what} at Viper line ${b.line}")
         // The CAS at 161:49 is a branch (its result is read); the tryAcquire at 189:17 is not (its result is not).
         assertEquals(listOf("compareAndSet succeeds", "compareAndSet fails"), c.branches.filter { it.pos.line == 161 && it.pos.col == 49 }.map { it.what })
@@ -64,6 +68,17 @@ class ReachabilityTest {
         assertEquals(fails, r.unreachable)
         val clean = reachability(c, SiliconRun(0, banner + "Silicon finished verification successfully in 4.0s.\n", 4.0), budget)
         assertEquals(Reachability(c.branches.size, emptyList()), clean)
+    }
+
+    @Test
+    fun `a refuted entry probe names its action as vacuous and is no branch`() {
+        val c = clone("coroutine")
+        val entry = c.entries.single { it.action == "unLock" }
+        val branch = c.branches.first { it.action == "unLock" }
+        val r = reachability(c, refuting(listOf(entry.line, branch.line)), budget)
+        assertNull(r.notChecked)
+        assertEquals(listOf("unLock"), r.vacuous)
+        assertEquals(listOf(branch), r.unreachable)
     }
 
     @Test
@@ -87,7 +102,82 @@ class ReachabilityTest {
         assertTrue("1 other error" in r.note!!, r.note)
     }
 
+    /** A coroutine report with [verdict] and [error], whose rows are all PROVEN. No Silicon runs. */
+    private fun report(
+        verdict: ModuleVerdict,
+        error: String? = null,
+    ): Report {
+        val (m, s) = lowerReqShield("coroutine")
+        val rows =
+            listOf(MethodKind.ACTION to "tryLock", MethodKind.ACTION to "unLock", MethodKind.INIT to "init", MethodKind.LEMMA to "lemma P3c")
+                .map { (kind, label) -> Row(kind, label, null, Verdict.PROVEN, emptyList()) }
+        return Report(m, s, verdict, rows, error, emptyList(), emptyList(), emptyList(), 1.0)
+    }
+
+    private fun Report.verdicts() = rows.associate { it.label to it.verdict }
+
+    @Test
+    fun `a vacuous action makes a PROVEN or INCOMPLETE module ERROR, and no row reads PROVEN`() {
+        for (before in listOf(ModuleVerdict.PROVEN, ModuleVerdict.INCOMPLETE)) {
+            val r = report(before).withReachability(Reachability(3, emptyList(), vacuous = listOf("unLock")))
+            assertEquals(ModuleVerdict.ERROR, r.verdict, "$before")
+            assertEquals("the preconditions of unLock contradict each other", r.error)
+            assertEquals(setOf(Verdict.ERROR), r.verdicts().values.toSet(), "$before")
+            assertEquals(listOf("unLock"), r.rows.filter { it.note != null }.map { it.label })
+        }
+    }
+
+    @Test
+    fun `a vacuous action keeps a FAILED module FAILED and an earlier error as it was`() {
+        val vacuous = Reachability(3, emptyList(), vacuous = listOf("unLock"))
+        val failed = report(ModuleVerdict.FAILED).withReachability(vacuous)
+        assertEquals(ModuleVerdict.FAILED to null, failed.verdict to failed.error)
+        assertEquals(mapOf("tryLock" to Verdict.PROVEN, "unLock" to Verdict.ERROR, "init" to Verdict.PROVEN, "lemma P3c" to Verdict.PROVEN), failed.verdicts())
+        val error = report(ModuleVerdict.ERROR, "Silicon stopped abnormally").withReachability(vacuous)
+        assertEquals(ModuleVerdict.ERROR to "Silicon stopped abnormally", error.verdict to error.error)
+    }
+
+    @Test
+    fun `without an answer the verdict stays, and the report says that the preconditions were not checked`() {
+        val line = "Contradictory preconditions (ERROR if found; DESIGN-v0.md 5.4): not checked"
+        val r = report(ModuleVerdict.PROVEN).withReachability(Reachability(3, emptyList(), notChecked = "a prover query was canceled"))
+        assertEquals(ModuleVerdict.PROVEN, r.verdict)
+        assertEquals(setOf(Verdict.PROVEN), r.verdicts().values.toSet())
+        assertTrue(line in r.render(), r.render())
+        val answered = report(ModuleVerdict.PROVEN).withReachability(Reachability(3, emptyList())).render()
+        assertTrue(line !in answered, answered)
+    }
+
     // ---- with Silicon ----
+
+    /** Replaces the mapped value on every call, so it breaks set-once P_stable. */
+    private val replacing = "    fun getOrCreate(jp: Any): Shield =\n        shieldMap.compute(target(jp)) { _, _ -> create(jp) }!!"
+
+    @Test
+    fun `contradictory preconditions are ERROR, not PROVEN`() {
+        Silicon.check(Silicon.defaultHome())
+        // Without the contradiction, the same code fails.
+        val control = AspectFixture(op = replacing, hole = AspectFixture.CREATED_ARE_MAPPED).verify(File(dir, "control"))
+        assertEquals(ModuleVerdict.FAILED, control.verdict, control.render())
+        assertEquals(emptyList(), control.reach!!.vacuous, control.render())
+
+        val contradiction = AspectFixture.DEFAULT_TRUSTED.replace("  throws\n", "  throws\n  ensures thrown && !thrown\n")
+        val r = AspectFixture(op = replacing, hole = AspectFixture.CREATED_ARE_MAPPED, trusted = contradiction).verify(File(dir, "vacuous"))
+        val text = r.render()
+        assertEquals(ModuleVerdict.ERROR, r.verdict, text)
+        assertEquals(Verdict.ERROR, r.rows.single { it.label == "getOrCreate" }.verdict, text)
+        assertEquals(listOf("getOrCreate"), r.reach!!.vacuous, text)
+        assertTrue("ERROR: the preconditions of getOrCreate contradict each other; this run proves nothing" in text, text)
+    }
+
+    @Test
+    fun `a hole that no state satisfies stays FAILED at init, and no action row reads PROVEN`() {
+        Silicon.check(Silicon.defaultHome())
+        val r = AspectFixture(op = replacing, hole = "false").verify(dir)
+        val text = r.render()
+        assertEquals(ModuleVerdict.FAILED, r.verdict, text)
+        assertEquals(mapOf("init" to Verdict.FAILED, "getOrCreate" to Verdict.ERROR), r.rows.associate { it.label to it.verdict }, text)
+    }
 
     /** The unreachable branches of [r] as `action line:col what`. */
     private fun unreachable(r: Report) = r.reach!!.unreachable.map { "${it.action} ${it.pos.line}:${it.pos.col} ${it.what}" }

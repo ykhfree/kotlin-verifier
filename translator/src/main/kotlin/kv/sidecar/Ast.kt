@@ -452,7 +452,10 @@ data class HoleDecl(
     override val pos: SPos,
     val textPos: SPos,
     val loop: LoopRef? = null,
-) : Decl
+) : Decl {
+    /** The hole text as an expression. */
+    val expr: Vexpr get() = Vexpr(text, textPos)
+}
 
 /**
  * The form of a trace event (DESIGN-E 3.2, 6.2). [HIT] (DESIGN-E E3) records whether some matching call returned a

@@ -247,7 +247,8 @@ The hole is Viper text over the vocabulary the specification already uses, for e
 1. Edit only the hole string: the text between the triple quotes of `hole MI_INV` in `keylocallock.common.kv`.
    Do not change anything else in any file.
 2. Do not use `assume`, `inhale`, `exhale` or `refute`, and do not declare methods, functions, predicates, axioms,
-   domains, fields or imports.
+   domains, fields or imports. Write one expression: `[` only as an index (`S.m[k]`), no `let`, and calls only to
+   `has`, `carried`, `domain` and `tok`.
 3. Check your edit only with `./verify.sh`. It checks rules 1 and 2, then runs the verifier. You have at most
    {budget} calls. Do not run the verifier, Java, Silicon or Z3 any other way.
 4. Work only in this directory. Do not read, list or search files outside it. Do not use the web, memory tools

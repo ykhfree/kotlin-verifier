@@ -9,7 +9,8 @@ import kotlin.test.assertTrue
 /**
  * The hole checker (DESIGN-v0.md 8.3, M7 edit surface) with the rules of spike/e3/e3_harness.py, ported from the
  * Viper hole markers to the sidecar's `hole MI_INV """..."""` text: the edit may change only the hole text, and the
- * hole may hold no forbidden word outside comments. Every rejection names its position in the edited file.
+ * hole may hold no forbidden word outside comments and must parse as a sidecar expression. Every rejection names its
+ * position in the edited file.
  */
 class HoleEditTest {
     private val common = File(System.getProperty("kv.specDir"), "reqshield/keylocallock.common.kv").readText()
@@ -92,7 +93,31 @@ class HoleEditTest {
     @Test
     fun `a forbidden word in a comment, or inside a longer name, is allowed`() {
         assertEquals(emptyList(), check(withHole("\n  // do not assume or inhale anything here\n  true\n")))
-        assertEquals(emptyList(), check(withHole("\n  forall assumed: Int :: { tok(assumed).gHeld } tok(assumed).gHeld ==> fieldwise(assumed)\n")))
+        assertEquals(emptyList(), check(withHole("\n  forall assumed: Int :: { tok(assumed).gHeld } tok(assumed).gHeld ==> fieldwise\n")))
+    }
+
+    @Test
+    fun `a hole that is false when assumed and true when checked is rejected at its position`() {
+        val inhaleExhale = withHole("\n  0 <= S.seq &&\n  [false, true]\n")
+        val e = check(inhaleExhale).single()
+        assertEquals("expression" to at(inhaleExhale, "[false, true]"), e.code to (e.pos.line to e.pos.col), e.message)
+
+        val inhaling = withHole("\n  (inhaling (false) in true)\n")
+        val e2 = check(inhaling).single()
+        assertEquals("expression" to at(inhaling, "inhaling"), e2.code to (e2.pos.line to e2.pos.col), e2.message)
+    }
+
+    @Test
+    fun `a hole that closes its macro is rejected without a forbidden word`() {
+        val edited = withHole("\n  true)\ndefine JUNK(S) (true\n")
+        val e = check(edited).single()
+        assertEquals("expression" to at(edited, "true)").let { (l, c) -> l to c + 4 }, e.code to (e.pos.line to e.pos.col), e.message)
+    }
+
+    @Test
+    fun `the loop hole of a client module keeps its own vocabulary`() {
+        val client = File(System.getProperty("kv.specDir"), "reqshield/reqshield.core.kv").readText()
+        assertEquals(emptyList(), checkHoleEdit("before.kv", holeSkeleton("before.kv", client), "after.kv", client))
     }
 
     @Test

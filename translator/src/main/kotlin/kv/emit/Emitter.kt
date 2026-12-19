@@ -256,6 +256,7 @@ private class Emitter(
     private val assumed = contract?.assumed.orEmpty()
     private val warnings = mutableListOf<String>()
     private val branches = mutableListOf<BranchProbe>()
+    private val entries = mutableListOf<EntryProbe>()
     private val anchor = s.modules.single().pos
 
     private val templates = m.types.filter { it.template != null }.map { it.name }.toSet()
@@ -348,7 +349,7 @@ private class Emitter(
             s.probes.forEach(::probe)
         }
         contract?.cells?.forEach(::cell)
-        return Emitted(w.text, w.ranges.toList(), methods.toList(), warnings.toList(), branches.toList(), clauses.toList())
+        return Emitted(w.text, w.ranges.toList(), methods.toList(), warnings.toList(), branches.toList(), clauses.toList(), entries.toList())
     }
 
     // ---- types and names ----
@@ -381,6 +382,7 @@ private class Emitter(
         if (reach) {
             w.comment("Branch reachability clone (DESIGN-v0.md 5.4 item 4): the action methods without postconditions, with")
             w.comment("`refute false` at the start of each branch. A refute that holds marks an unreachable branch (INFO only).")
+            w.comment("The `refute false` at the start of each method holds only if its preconditions contradict each other (ERROR).")
         }
         if (withoutHole.isNotEmpty()) {
             w.comment("Property check (pass 2): ${withoutHole.sorted().joinToString()} without the hole ensures MI_INV_i; every other ensures stays.")
@@ -676,6 +678,7 @@ private class Emitter(
             }
             if (contract != null) return@method
             w.line("{")
+            entryProbe(op.name, a.pos)
             if (b) SectionBody(a, op, exc, op.name).run() else Body(a, op.name).run(op)
             w.put("}")
         }
@@ -990,6 +993,7 @@ private class Emitter(
                 if (!b) allowances(null, null, label)
             }
             w.line("{")
+            entryProbe(label, a.pos)
             if (b) SectionBody(a, null, false, label).run() else Body(a, label).run(null)
             w.put("}")
         }
@@ -1041,6 +1045,16 @@ private class Emitter(
             w.line("$g($x).gPend := true", src, 2)
             w.put("}")
         }
+    }
+
+    /** In the reachability clone, the `refute false` at the start of action [label]: can its preconditions hold? */
+    private fun entryProbe(
+        label: String,
+        pos: Pos,
+    ) {
+        if (!reach) return
+        entries += EntryProbe(w.line, label)
+        w.line("refute false", Source.Kotlin(pos), 2, "entry: the preconditions can hold")
     }
 
     /** In the reachability clone, the `refute false` that opens branch [what] of the construct at [pos] of action [label]. */

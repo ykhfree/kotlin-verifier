@@ -97,6 +97,21 @@ class HoleCliTest {
     }
 
     @Test
+    fun `a hole that is false when assumed and true when checked is rejected by kv hole check and by kv verify`() {
+        val before = skeleton()
+        for ((what, hole) in mapOf("inex" to "[false, true]", "inhaling" to "(inhaling (false) in true)", "closing" to "true)\ndomain Z { axiom { false } }\ndefine J(S) (true")) {
+            val text = before.readText().replace("\n  true\n", "\n  $hole\n")
+            val after = File(dir, "$what.kv").apply { writeText(text) }
+            val (check, _, checkErr) = kv("hole", "check", before.path, after.path)
+            assertEquals(1, check, "$what: $checkErr")
+            // kv verify does not need the hole check to have run: the sidecar does not pass its own checks.
+            val (exit, out, err) = verify(specs(what, text))
+            assertEquals(4, exit, "$what: $out$err")
+            assertTrue("keylocallock.common.kv:" in err && "error[expression]" in err && "PROVEN" !in out, "$what: $out$err")
+        }
+    }
+
+    @Test
     fun `hole needs a subcommand and two files`() {
         assertEquals(2, kv("hole", "skeleton", common.path).first)
         assertEquals(2, kv("hole", "fill", common.path, File(dir, "x.kv").path).first)

@@ -7,10 +7,10 @@ import kv.model.TrustedModels
 
 /**
  * Checks of a parsed sidecar that need no Kotlin code: required declarations, name clashes (DESIGN-v0.md 4.6),
- * references between sidecar names, trusted model names (4.3), R1 for issue values (3.5), and the `reviewed`
- * notes that U7 requires (8.3) on issue rules and allowance clauses, and decision 2 on trusted functions. Under
- * `review intent` (DESIGN-C.md 10 UC4), every intent clause needs a note and a source line, and a quoted source line
- * needs its block fingerprint (10.1).
+ * references between sidecar names, trusted model names (4.3), the grammar of the expressions (4.2), R1 for issue
+ * values (3.5), and the `reviewed` notes that U7 requires (8.3) on issue rules and allowance clauses, and decision 2
+ * on trusted functions. Under `review intent` (DESIGN-C.md 10 UC4), every intent clause needs a note and a source line,
+ * and a quoted source line needs its block fingerprint (10.1).
  * A [draft] (DESIGN-C.md 7.1, `kv spec check --draft`) is not signed yet: an intent clause without a note, or a note
  * without a fingerprint, is no error, and a quoted source line needs no block fingerprint. A trusted fun still needs
  * its note, and a note's fingerprint is still checked.
@@ -86,7 +86,12 @@ private class SidecarChecker(
         probeNames()
         // The clauses of an operation are checked in operation(); here every top-level intent clause.
         s.intentClauses().filter { (_, c) -> c !is ReviewedItem }.forEach { (what, c) -> fingerprint(what, c) }
-        if (s.client) ClientChecks(s, ::err).run() else l1Only()
+        if (s.client) {
+            ClientChecks(s, ::err).run()
+        } else {
+            l1Only()
+            expressions()
+        }
         if (s.reviewIntent) reviewIntent()
         vocabulary()
         scopes()
@@ -251,6 +256,23 @@ private class SidecarChecker(
                 s.trusted.filter { it.kind != TrustedKind.FUN || it.named.isNotEmpty() || it.creates != null || it.consumes != null || it.throwKinds.isNotEmpty() }.map { it.pos to "trusted ${if (it.kind != TrustedKind.FUN) it.kind.keyword else "fun with named parameters, an obligation or exception kinds"}" } +
                 s.operations.flatMap { op -> op.items.filterIsInstance<GuardItem>().map { it.pos to "guard" } }
         clientOnly.forEach { (pos, what) -> err(pos, "client-only", "$what is a declaration of a client module (DESIGN-E 6.2); add 'client' to the module line") }
+    }
+
+    /**
+     * Every expression the emitter writes into the program as text must parse in the sidecar's grammar ([grammarError]).
+     * Elsewhere: [scenario] checks the arguments of calls, [cells] the expressions of a cell, and [r1] issue values.
+     * The emitter of a client module parses its expressions itself.
+     */
+    private fun expressions() {
+        grammar(s.holes.filter { it.loop == null }.map { it.expr })
+        grammar(s.properties.map { it.expr })
+        grammar(s.trusted.flatMap { it.ensures })
+        grammar(s.operations.flatMap { it.items }.mapNotNull { (it as? EnsuresItem)?.expr ?: (it as? AllowanceItem)?.expr })
+        grammar(s.probes.flatMap { p -> listOfNotNull(p.requires) + p.steps.filterIsInstance<ProbeAssert>().map { it.expr } })
+    }
+
+    private fun grammar(expressions: List<Vexpr>) {
+        expressions.mapNotNullTo(errors) { grammarError(it, s.ghosts) }
     }
 
     private fun typeReferences() {
@@ -487,6 +509,7 @@ private class SidecarChecker(
             ids.put(c.id.text, c.id.pos)?.let { err(c.id.pos, "duplicate-decl", "a second cell ${c.id.text}; the first is at $it") }
             c.params.forEach { type(it.type, VIPER_TYPES, "parameter type") }
             scenario("cell ${c.id.text}", c.params, c.steps.filterIsInstance<ProbeCall>())
+            grammar(c.steps.filterIsInstance<CellAssume>().map { it.expr } + c.outcomes.map { it.expr })
             if (c.outcomes.isEmpty()) err(c.pos, "cell-outcomes", "cell ${c.id.text} has no outcome: write one 'outcome NAME: EXPR' per result a person can pick")
             val names = mutableMapOf<String, SPos>()
             c.outcomes.forEach { o -> names.put(o.name.text, o.name.pos)?.let { err(o.name.pos, "duplicate-decl", "cell ${c.id.text} has a second outcome ${o.name.text}; the first is at $it") } }
@@ -514,6 +537,7 @@ private class SidecarChecker(
         params.forEach { local(it.name) }
         calls.forEach { call ->
             call.outs.forEach(::local)
+            grammar(call.args.map { it.value })
             // DESIGN-B.md 5.1: the result, then `exc` if the operation can throw (the emitter checks which).
             if (call.outs.size > 2) err(call.outs[2].pos, "probe-outs", "a probe call names at most two outs: the result and exc")
             val op = operations[call.op.text]
