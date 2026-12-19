@@ -12,7 +12,6 @@ import kv.sidecar.Selector
 import kv.sidecar.Sidecar
 import kv.sidecar.SidecarException
 import org.jetbrains.kotlin.fir.declarations.FirFile
-import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 
 /**
@@ -24,8 +23,7 @@ internal fun auditIndex(
     file: FirFile,
     sources: List<FirFile>,
 ): FirIndex {
-    val internal = resolver.states.values.any { it.resolvedStatus.visibility == Visibilities.Internal }
-    val others = if (internal) sources.filter { it !== file }.sortedBy { it.sourceFile?.path ?: it.name } else emptyList()
+    val others = if (internalStates(resolver).isNotEmpty()) sources.filter { it !== file }.sortedBy { it.sourceFile?.path ?: it.name } else emptyList()
     return FirIndex(file, others)
 }
 
@@ -81,6 +79,8 @@ internal fun lowerModule(
         val pos = u.kotlinPos ?: ctx.posOf(moduleClass)
         ctx.diagnostics += Diagnostic("U${pos.line}_${pos.col}", DiagnosticKind.UNSUPPORTED, "operation ${u.operation} (${u.at}): ${u.reason}", pos)
     }
+    val internal = internalStates(resolver)
+    unaudited(ctx, internal)?.let { ctx.diagnostics += it }
     val audit = Audit(ctx, lowered, notActions)
     val ledger = audit.run()
     // The input check needs the ledger; it changes no node's disposition, so the ledger stays valid (W14).
@@ -110,5 +110,6 @@ internal fun lowerModule(
         kind = ctx.kind,
         freshFunctions = ctx.freshFunctions,
         file = file.sourceFile?.path ?: file.name,
+        audit = auditScope(ctx.index, internal),
     )
 }

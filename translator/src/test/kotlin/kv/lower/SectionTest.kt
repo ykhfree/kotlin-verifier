@@ -1,8 +1,10 @@
 package kv.lower
 
 import kv.kvir.ActionKind
+import kv.kvir.AuditScope
 import kv.kvir.DiagnosticKind
 import kv.kvir.DispositionKind
+import kv.kvir.Module
 import kv.kvir.ModuleKind
 import kv.kvir.RacyGet
 import kv.kvir.checkWellFormed
@@ -458,6 +460,54 @@ class SectionTest {
         val private = AspectFixture(mapDecl = "private val shieldMap = ConcurrentHashMap<Method, Shield>()", otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).lowered()
         assertTrue(private.ledger.none { it.pos.file.endsWith("Other.kt") }, "a private field: only the module file is audited")
         assertTrue(!private.incomplete)
+    }
+
+    /** Lowers this fixture in a directory that also holds [unlisted] files, which the compiler does not get. */
+    private fun AspectFixture.loweredBeside(vararg unlisted: String): Module {
+        val d = File(dir, "f${n++}").apply { mkdirs() }
+        unlisted.forEach { File(d, it).apply { parentFile.mkdirs() }.writeText("") }
+        return lower(d)
+    }
+
+    private fun Module.unsupportedMessages() = diagnostics.filter { it.kind == DiagnosticKind.UNSUPPORTED }.map { it.message }
+
+    @Test
+    fun `a Kotlin or Java file beside an internal state map that the audit did not read makes the module incomplete`() {
+        val m = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("Wipe.kt", "legacy/Wipe.java", "notes.md")
+        assertTrue(m.incomplete)
+        val message = m.unsupportedMessages().single()
+        assertTrue("state m is internal" in message && "not audited: Wipe.kt, legacy/Wipe.java (" in message, message)
+        assertEquals(AuditScope(internal = true, files = listOf("Aspect.kt", "Other.kt")), m.audit)
+        assertEquals(emptyList(), checkWellFormed(m))
+    }
+
+    @Test
+    fun `an unread file does not matter for a private state map, or if every source file is audited`() {
+        val private = AspectFixture(mapDecl = "private val shieldMap = ConcurrentHashMap<Method, Shield>()").loweredBeside("Wipe.kt", "Wipe.java")
+        assertEquals(emptyList(), private.unsupportedMessages())
+        assertTrue(!private.incomplete)
+        assertEquals(AuditScope(internal = false, files = listOf("Aspect.kt")), private.audit)
+        val full = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("notes.md")
+        assertEquals(emptyList(), full.unsupportedMessages())
+        assertTrue(!full.incomplete)
+    }
+
+    @Test
+    fun `the source set of a module file - Gradle layouts, a plain source root, and a package the path does not follow`() {
+        fun set(
+            file: String,
+            pkg: String,
+        ) = sourceSetOf(File(file), pkg).path
+        assertEquals("/r/src/main", set("/r/src/main/kotlin/a/b/C.kt", "a.b"))
+        // The package may leave out the common root, and may hold a segment named kotlin.
+        assertEquals("/r/src/main", set("/r/src/main/kotlin/b/C.kt", "com.a.b"))
+        assertEquals("/r/src/main", set("/r/src/main/kotlin/a/kotlin/C.kt", "a.kotlin"))
+        assertEquals("/r/src/main", set("/r/src/main/java/a/C.kt", "a"))
+        assertEquals("/r/src/jvmMain", set("/r/src/jvmMain/kotlin/a/C.kt", "a"))
+        assertEquals("/r/src", set("/r/src/a/b/C.kt", "a.b"))
+        assertEquals("/r/src", set("/r/src/b/C.kt", "com.a.b"))
+        assertEquals("/r/x", set("/r/x/C.kt", "a.b"))
+        assertEquals("/r/x", set("/r/x/C.kt", ""))
     }
 
     // ---- two actions ----

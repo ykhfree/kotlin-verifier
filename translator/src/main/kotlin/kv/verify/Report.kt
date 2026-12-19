@@ -357,6 +357,10 @@ fun Report.render(): String {
         val reserved = if (module.operations.any { it.reserve != null && it.action.status == Status.Supported }) " or reserved" else ""
         line("  Init: the ghost records are allocated by an inhale with no record issued$reserved (trusted)")
     }
+    module.audit?.let { a ->
+        val why = if (a.internal) "a state field is internal, so the audit needs every main source file of the module" else "the state fields are private, so the audit needs the module file only"
+        line("Audited files ($why): ${a.files.joinToString()}")
+    }
     // Q5 (DESIGN-v0.md 8.3): v0 lists the racy reads without linking them to the free values that hold them.
     val racy = module.ledger.filter { it.kind == DispositionKind.RACY_READ }.distinctBy { it.what to it.pos }
     line("Racy reads (modeled as arbitrary values): " + racy.joinToString { d -> "${d.what} ${d.pos.line}:${d.pos.col}" }.ifEmpty { "none" })

@@ -66,6 +66,20 @@ class AspectVerifyTest {
         }
     }
 
+    @Test
+    fun `an unread Java file beside an internal state map is INCOMPLETE, not PROVEN, and the report lists what was audited`() {
+        val d = File(dir, "java").apply { mkdirs() }
+        File(d, "Wipe.java").writeText("package fixture;\nclass Wipe { }\n")
+        val f = AspectFixture(hole = AspectFixture.CREATED_ARE_MAPPED)
+        val report = f.verify(d)
+        val text = report.render()
+        assertEquals(ModuleVerdict.INCOMPLETE, report.verdict, text)
+        assertEquals(listOf(Verdict.PROVEN), report.rows.map { it.verdict }.distinct(), text)
+        assertTrue(text.lines().any { it.startsWith("Audited files (a state field is internal") && it.endsWith(": Aspect.kt") }, text)
+        assertTrue(text.lines().any { it.startsWith("Unsupported: state m is internal") && "Wipe.java" in it }, text)
+        assertEquals(ModuleVerdict.PROVEN, f.verified().verdict)
+    }
+
     // ---- DESIGN-B.md 9.4 question 5 ----
 
     /**
