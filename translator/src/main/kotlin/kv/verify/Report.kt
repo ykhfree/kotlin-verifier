@@ -229,9 +229,13 @@ fun buildReport(
  * Adds the branch reachability check [reach]. Contradictory preconditions prove every postcondition, so the PROVEN row
  * of a vacuous action becomes ERROR. If a failure already made the module FAILED, it stays FAILED. Otherwise the module
  * is ERROR, and no row may read PROVEN, as in [buildReport]: lemmas and reserve steps assume the same MI.
+ * If the check has no answer, the proofs may be vacuous, so a PROVEN module becomes INCOMPLETE.
  */
 fun Report.withReachability(reach: Reachability): Report {
-    if (reach.vacuous.isEmpty()) return copy(reach = reach)
+    if (reach.vacuous.isEmpty()) {
+        val unanswered = reach.notChecked != null && verdict == ModuleVerdict.PROVEN
+        return copy(reach = reach, verdict = if (unanswered) ModuleVerdict.INCOMPLETE else verdict)
+    }
     val failed = verdict == ModuleVerdict.FAILED
     val checked =
         rows.map {
@@ -371,7 +375,7 @@ fun Report.render(): String {
         val head = "Branch reachability (INFO, not part of any verdict; DESIGN-v0.md 5.4):"
         if (r.notChecked != null) {
             line("$head not checked: ${r.notChecked}")
-            line("Contradictory preconditions (ERROR if found; DESIGN-v0.md 5.4): not checked, for the same reason")
+            if (r.vacuous.isEmpty()) line("Contradictory preconditions (ERROR if found; DESIGN-v0.md 5.4): not checked, for the same reason; a proof of this module may be vacuous")
         } else {
             line("$head ${r.probed} branch(es) probed, ${r.unreachable.size} unreachable")
             r.unreachable.forEach { b -> line("  INFO unreachable branch: ${b.action} ${at(b.pos)} ${b.what}") }
@@ -469,8 +473,8 @@ fun specToReview(
  * Binds the ghost rules, checks W1-W14, emits the program to [vpr], runs Silicon once and reports (DESIGN-v0.md
  * 5.6-5.8). A sidecar the emitter rejects, or a W1-W14 violation (a tool defect), is ERROR without a Silicon run.
  * Next to it, the branch reachability clone (5.4 item 4, M9) goes to `<vpr>.reach.vpr` and runs at the same time
- * as a second Silicon process. Its unreachable branches are INFO; contradictory preconditions are ERROR
- * ([withReachability]).
+ * as a second Silicon process. Its unreachable branches are INFO; contradictory preconditions are ERROR, and without
+ * an answer about them the module is not PROVEN ([withReachability]).
  * If some FAILED actions failed only at hole conjuncts ([holeOnly]), the property check (pass 2) emits the program
  * without their hole ensures to `<vpr>.pass2.vpr` and runs Silicon on it once ([withPropertyCheck]). Its budget is
  * [pass2Budget]; only a test sets it, to force a pass-2 timeout.

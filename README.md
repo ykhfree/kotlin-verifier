@@ -264,6 +264,7 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
 | `error[stale-review]` | 서명 뒤에 함수나 명세 절이 바뀌었다 | 다시 읽고 메시지의 새 `sha256` 값으로 바꾼다 (4단계) |
 | 코드가 맞는데 `FAILED` | 보조 불변식(`hole MI_INV`)이 약할 수 있다 | 예제에서 `hole`을 `true`로 바꾸면 맞는 코드도 `P_once`가 FAILED다. 불변식을 보강한다. FAILED가 항상 코드 버그는 아니다 |
 | `INCOMPLETE` 또는 `UNSUPPORTED` | 도구가 번역하지 못하는 구문이 있다 | `kv lower`로 위치를 찾는다. 아래 "알려진 한계"를 본다 |
+| `INCOMPLETE`와 `Contradictory preconditions ... not checked` | 전제가 서로 모순인지 검사하는 실행이 답을 내지 못했다 (시간 초과 등) | `--assert-timeout`이나 `--wall-seconds`를 늘려 다시 실행한다 |
 
 ### 명령 요약
 
@@ -278,14 +279,14 @@ kv spec snapshot | stale | restamp | check | cells   # 자연어 명세 → side
 
 ## 판정 읽기
 
-`kv verify`의 exit code: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE, 4 ERROR (컴파일 오류, sidecar 오류, 규칙 위반, Silicon 없음, Silicon 비정상 실행, action의 전제가 서로 모순).
+`kv verify`의 exit code: 0 PROVEN, 1 FAILED, 2 사용법 오류, 3 INCOMPLETE (미지원 구문, 또는 모순된 전제 검사에 답이 없음), 4 ERROR (컴파일 오류, sidecar 오류, 규칙 위반, Silicon 없음, Silicon 비정상 실행, action의 전제가 서로 모순).
 
 판정 규칙 (`DESIGN-v0.md` 5.8):
 
 | 대상 | 판정 |
 |---|---|
 | action | PROVEN: 그 메서드에 오류 없음. FAILED: 오류 1개 이상. UNSUPPORTED: 지원하지 않는 구문이 있어 출력하지 않음. ERROR: 실행 비정상, 또는 전제(MI와 신뢰 계약)가 서로 모순이어서 증명이 공허함 |
-| 모듈 | PROVEN: 모든 action, init, lemma, probe가 PROVEN. FAILED: 하나라도 FAILED. INCOMPLETE: FAILED는 없고 UNSUPPORTED가 있음. ERROR: 실행 비정상, 또는 FAILED는 없고 전제가 모순인 action이 있음 |
+| 모듈 | PROVEN: 모든 action, init, lemma, probe가 PROVEN. FAILED: 하나라도 FAILED. INCOMPLETE: FAILED는 없고, UNSUPPORTED가 있거나 모순된 전제 검사가 시간 초과 등으로 답을 내지 못함. ERROR: 실행 비정상, 또는 FAILED는 없고 전제가 모순인 action이 있음 |
 
 INCOMPLETE는 "일부만 증명됨"이 아니다. 모델링하지 않은 action이 불변식을 깰 수 있다. 그래서 다른 action의 증명은 "모델링한 action만 있을 때"의 증명이다.
 

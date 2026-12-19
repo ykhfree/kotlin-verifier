@@ -368,7 +368,8 @@ def final_verdict(rec):
     if verdict == "PROVEN":
         return "PROVEN"
     if verdict == "INCOMPLETE":
-        return "out of scope"
+        # Without an unsupported construct, kv verify had no answer on contradictory preconditions (DESIGN-v0.md 5.4).
+        return "out of scope" if tool["incomplete"] else "INCOMPLETE"
     if verdict != "FAILED":
         return verdict
     if rec.get("kind") == "free":

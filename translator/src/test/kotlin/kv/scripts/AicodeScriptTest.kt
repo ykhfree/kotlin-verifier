@@ -56,8 +56,9 @@ class AicodeScriptTest {
     /**
      * A fake kv install. `kv hole ...` and `kv spec ...` run the real CLI. `kv verify` prints [failedReport] (exit 1), or [provenReport]
      * (exit 0) if the hole holds the text MARK-PROVEN or the root's KeyLocalLock.kt still checks the token. In mode
-     * "binding" it fails to bind (exit 4) until the sidecar says `local currentTime`, and then proves. Every call is
-     * logged to kv.log.
+     * "binding" it fails to bind (exit 4) until the sidecar says `local currentTime`, and then proves. In the modes
+     * "unanswered" and "unsupported" it prints an INCOMPLETE report (exit 3), only the second with an unsupported
+     * construct. Every call is logged to kv.log.
      */
     private fun fakeKv(mode: String): File {
         val install = File(dir, "kvinstall")
@@ -65,6 +66,9 @@ class AicodeScriptTest {
         File(dir, "cp.txt").writeText(System.getProperty("java.class.path"))
         File(dir, "failed.report").writeText(failedReport)
         File(dir, "proven.report").writeText(provenReport)
+        val unanswered = provenReport.replace("module: PROVEN", "module: INCOMPLETE")
+        File(dir, "unanswered.report").writeText(unanswered)
+        File(dir, "unsupported.report").writeText(unanswered.replace("Unsupported: none", "Unsupported: try expression KeyLocalLock.kt:170:13"))
         val java = File(System.getProperty("java.home"), "bin/java").path
         File(install, "bin/kv").apply {
             parentFile.mkdirs()
@@ -81,6 +85,9 @@ class AicodeScriptTest {
                 |if "$mode" == "binding" and "= local currentTime" not in common:
                 |    sys.stderr.write(os.path.dirname(sys.argv[-1]) + "/keylocallock.common.kv:56:27: error[unresolved]: no local 'now' is visible at the compute call at 155:9\n")
                 |    sys.exit(4)
+                |if "$mode" in ("unanswered", "unsupported"):
+                |    sys.stdout.write(open(os.path.join(d, "$mode.report")).read())
+                |    sys.exit(3)
                 |impl = os.path.join(sys.argv[sys.argv.index("--root") + 1], "$IMPL")
                 |checks_token = os.path.exists(impl) and "existing.token == token" in open(impl).read()
                 |proven = "$mode" == "binding" or "MARK-PROVEN" in common or checks_token
@@ -310,6 +317,17 @@ class AicodeScriptTest {
         assertTrue(used == 2 && "the sidecar already uses jdk.Semaphore" in usedOut, usedOut)
         // AI-CODE.md 4.2: a free implementation gets no hole stage.
         assertEquals(1, aicode("hole-task", "B").first)
+    }
+
+    @Test
+    fun `an INCOMPLETE run is out of scope only if it names an unsupported construct`() {
+        for ((mode, expected) in mapOf("unanswered" to "INCOMPLETE", "unsupported" to "out of scope")) {
+            env(fakeKv(mode))
+            collected(mode, original)
+            val (code, out) = aicode("tool", mode)
+            assertEquals(0, code, out)
+            assertEquals("\"$expected\"", field(mode, "final_verdict"))
+        }
     }
 
     @Test

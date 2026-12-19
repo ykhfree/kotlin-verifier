@@ -72,7 +72,8 @@ private const val USAGE = """usage:
       the action is FAILED (property) or FAILED (invariant only). With --draft (a DESIGN-C.md draft), an intent
       clause without a 'reviewed' note is no error, and the report starts with DRAFT. VIPER_HOME or --viper-home
       names a Viper release's tools directory. Budget: --assert-timeout (assert and check timeout, default 20000 ms) and
-      --wall-seconds (default 300). Exit 0 PROVEN, 1 FAILED, 2 usage error, 3 INCOMPLETE, 4 ERROR (a compile
+      --wall-seconds (default 300). Exit 0 PROVEN, 1 FAILED, 2 usage error, 3 INCOMPLETE (an unsupported
+      construct, or no answer on whether the preconditions contradict each other), 4 ERROR (a compile
       error, a sidecar error, a W1-W16 violation, a missing Silicon, an abnormal Silicon run, or an action whose
       preconditions contradict each other).
       A client module (DESIGN-E 6.7) gets the client report: a row per entry, task and loop, and per property ID

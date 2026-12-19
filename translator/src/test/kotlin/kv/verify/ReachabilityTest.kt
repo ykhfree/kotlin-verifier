@@ -18,7 +18,8 @@ import kotlin.test.assertTrue
  * M9 (DESIGN-v0.md 5.4 item 4, section 7): the branch reachability clone, how its Silicon run is read (fake runs),
  * and, with Silicon, the acceptance test: on the coroutine variant the unreachable branches are exactly the CAS
  * failures at 161:49, 213:44 and 104:49. An unreachable branch is INFO and changes no verdict; contradictory
- * preconditions of an action are ERROR. The Silicon tests fail, not skip, without Silicon.
+ * preconditions of an action are ERROR, and no answer about them is INCOMPLETE. The Silicon tests fail, not skip,
+ * without Silicon.
  */
 class ReachabilityTest {
     @TempDir
@@ -138,14 +139,39 @@ class ReachabilityTest {
     }
 
     @Test
-    fun `without an answer the verdict stays, and the report says that the preconditions were not checked`() {
+    fun `a canceled query elsewhere does not hide an action that is known to be vacuous`() {
+        val c = clone("coroutine")
+        val entry = c.entries.single { it.action == "unLock" }.line
+        val other = c.entries.single { it.action == "sweep" }.line
+        val refute = { line: Int -> "Refute holds in all cases or could not be reached (e.g. see Silicon `numberOfErrorsToReport`). Assertion false definitely holds. (r.vpr@$line.7--$line.11)" }
+        val canceled = "Potential prover incompleteness: canceled"
+
+        fun run(vararg lines: String) = SiliconRun(1, banner + "Silicon found 2 errors in 4.1s:\n" + lines.joinToString("\n") + "\n", 4.1)
+        val assert = "Assert might fail. Assertion 0 <= n might not hold. (r.vpr@9.1--9.2)"
+        val r = reachability(c, run("  [0] ${refute(entry)}", "  [1] $assert", canceled), budget)
+        assertTrue("canceled" in r.notChecked!!)
+        assertEquals(listOf("unLock"), r.vacuous)
+        val report = report(ModuleVerdict.PROVEN).withReachability(r)
+        assertEquals(ModuleVerdict.ERROR, report.verdict)
+        assertTrue("the preconditions of unLock contradict each other" in report.render() && "may be vacuous" !in report.render(), report.render())
+
+        // A refute that was itself canceled is no answer.
+        assertEquals(listOf("unLock"), reachability(c, run("  [0] ${refute(entry)}", "  [1] ${refute(other)}", canceled), budget).vacuous)
+    }
+
+    @Test
+    fun `without an answer a PROVEN module is INCOMPLETE, and every other verdict stays`() {
         val line = "Contradictory preconditions (ERROR if found; DESIGN-v0.md 5.4): not checked"
         val r = report(ModuleVerdict.PROVEN).withReachability(Reachability(3, emptyList(), notChecked = "a prover query was canceled"))
-        assertEquals(ModuleVerdict.PROVEN, r.verdict)
+        assertEquals(ModuleVerdict.INCOMPLETE, r.verdict)
         assertEquals(setOf(Verdict.PROVEN), r.verdicts().values.toSet())
-        assertTrue(line in r.render(), r.render())
-        val answered = report(ModuleVerdict.PROVEN).withReachability(Reachability(3, emptyList())).render()
-        assertTrue(line !in answered, answered)
+        assertTrue(line in r.render() && "module: INCOMPLETE" in r.render(), r.render())
+        for (verdict in listOf(ModuleVerdict.FAILED, ModuleVerdict.INCOMPLETE, ModuleVerdict.ERROR)) {
+            assertEquals(verdict, report(verdict).withReachability(Reachability(3, emptyList(), notChecked = "exit code 2")).verdict)
+        }
+        val answered = report(ModuleVerdict.PROVEN).withReachability(Reachability(3, emptyList()))
+        assertEquals(ModuleVerdict.PROVEN, answered.verdict)
+        assertTrue(line !in answered.render(), answered.render())
     }
 
     // ---- with Silicon ----
