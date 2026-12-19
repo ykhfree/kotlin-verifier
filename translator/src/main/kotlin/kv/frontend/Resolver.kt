@@ -711,7 +711,8 @@ class SidecarResolver(
             }
         if (!ok) {
             val want = if (st.kind == StateKind.Counter) "an AtomicLong" else "a ConcurrentHashMap<${keyClass.asSingleFqName().asString().removePrefix("kotlin.")}, ${(st.kind as StateKind.MapOf).value.text}>"
-            err(st.kname.pos, "kotlin-type", "state ${st.name.text} needs $want, but '${st.kname.text}' is ${typeText(t)}")
+            val args = t.typeArguments.joinToString { it.type?.let(::typeText) ?: "*" }
+            err(st.kname.pos, "kotlin-type", "state ${st.name.text} needs $want, but '${st.kname.text}' is ${typeText(t)}${if (args.isEmpty()) "" else "<$args>"}")
         }
         // DESIGN-B.md 2.1 rule 6: the audit covers the module file for a private field and every source file for an
         // internal one; code outside the sources could reach any other field.

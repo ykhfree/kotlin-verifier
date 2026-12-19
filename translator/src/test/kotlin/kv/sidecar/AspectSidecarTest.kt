@@ -197,6 +197,25 @@ class AspectSidecarTest {
     }
 
     @Test
+    fun `an object module may not name a trusted result of type Ref`() {
+        val trusted = "\ntrusted fun Aspect.peek(kotlin.Any)\n  %s r: %s\n  effects none\n  reviewed \"t\" sha256 \"0000000000000000\""
+        for (clause in listOf("returns", "ghost")) {
+            fun errors(type: String) = AspectFixture(sidecarExtra = trusted.format(clause, type)).let { f -> f to checkSidecar(parseSidecar("Aspect.kv", f.sidecar)) }
+            val (f, refused) = errors("Ref")
+            val e = assertSingleError(refused, "unknown-name", "Aspect.kv", f.sidecarAt("$clause r: Ref", "Ref"))
+            assertTrue("result type 'Ref'" in e.message, e.message)
+            listOf("Bool", "Int", "MethodKey").forEach { assertEquals(emptyList(), errors(it).second, "$clause $it") }
+        }
+    }
+
+    @Test
+    fun `a map with other type arguments is an error that shows them`() {
+        val f = AspectFixture(mapDecl = "internal val shieldMap = ConcurrentHashMap<Long, Shield>()", op = "    fun getOrCreate(jp: Long): Shield =\n        shieldMap.computeIfAbsent(jp) { create(jp) }")
+        val e = assertSingleError(f.compile(dir).sidecarErrors, "kotlin-type", "Aspect.kv", f.sidecarAt("= shieldMap", "shieldMap"))
+        assertTrue("is java.util.concurrent.ConcurrentHashMap<kotlin.Long, fixture.Shield>" in e.message, e.message)
+    }
+
+    @Test
     fun `a module class and a class imported under an alias resolve`() {
         val f =
             AspectFixture(

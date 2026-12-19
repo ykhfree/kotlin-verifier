@@ -204,7 +204,7 @@ internal object ReviewedSource {
     ): List<FunDeclaration> {
         val dir = "src/main/kotlin" + (if (pkg.isEmpty()) "" else "/" + pkg.replace('.', '/'))
         val files =
-            root.walk().onEnter { it.name != "build" && !it.name.startsWith(".") }
+            root.walk().onEnter { it == root || it.name != "build" && !it.name.startsWith(".") }
                 .filter { it.isFile && it.extension == "kt" && it.parentFile.invariantSeparatorsPath.endsWith("/$dir") }
                 .sortedBy { it.path }
         return files.flatMap(::declarations).filter { it.classes == classes && it.name == name && it.params == params }.toList()

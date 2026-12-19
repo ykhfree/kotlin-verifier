@@ -136,6 +136,17 @@ class TrustedReviewTest {
         assertEquals(listOf("review-source", "review-source"), missing.errors.map { it.code }, missing.errors.joinToString("\n"))
     }
 
+    @Test
+    fun `the root itself may have a name that the search skips below it`() {
+        copySpecs()
+        val hidden = File(dir, ".work/build").also { ReqShield.dir.copyRecursively(it) }
+        for (root in listOf(File(ReqShield.dir, "."), File(ReqShield.dir, "core/.."), hidden)) {
+            val outcome = Frontend.resolve(File(dir, "specs/keylocallock.core.kv"), root, ReqShield.classpath, ReqShield.kotlincArgs)
+            assertNull(outcome.compileMessages)
+            assertEquals(emptyList(), outcome.errors, root.path)
+        }
+    }
+
     private fun kv(args: List<String>): Triple<Int, String, String> {
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()

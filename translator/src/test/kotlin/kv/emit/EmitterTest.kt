@@ -216,7 +216,7 @@ class EmitterTest {
         val err = assertFailsWith<SidecarException> { emit(f) }.errors.single()
         assertEquals("emit", err.code)
         assertEquals(1 to 1, err.pos.line to err.pos.col)
-        assertTrue("ghost record" in err.message, err.message)
+        assertTrue("an object module needs a ghost record" in err.message && "must be a class" in err.message, err.message)
     }
 
     // ---- ghost parts (M6) ----

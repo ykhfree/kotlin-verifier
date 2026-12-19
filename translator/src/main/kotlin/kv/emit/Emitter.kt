@@ -268,7 +268,7 @@ private class Emitter(
     private val b = m.kind == ModuleKind.INSTANCE
 
     // Lazy, so that an instance module never needs the v0 ghost declarations; [run] forces them in declaration order.
-    private val ghost by lazy { s.ghosts.singleOrNull() ?: fail(anchor, "v0 emits a module with a ghost record (DESIGN-v0.md 3.5)") }
+    private val ghost by lazy { s.ghosts.singleOrNull() ?: fail(anchor, "an object module needs a ghost record: for an object the tool proves a token protocol (DESIGN-v0.md 3.5); a cache that creates each value once must be a class (DESIGN-B.md 2.1)") }
     private val issued by lazy {
         ghost.fields.filter { it.kind == GhostKind.SET_ONCE }.singleOrNull()?.name?.text
             ?: fail(ghost.pos, "v0 needs exactly one set-once field in the ghost record: the issued flag")

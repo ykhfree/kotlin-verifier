@@ -288,7 +288,8 @@ private class SidecarChecker(
             type(g.index, emptySet(), "ghost index type")
             g.fields.forEach { type(it.type, VIPER_TYPES, "ghost field type") }
         }
-        s.trusted.forEach { t -> (t.returns + t.ghosts).forEach { type(it.type, VIPER_TYPES, "result type") } }
+        // A call result that is an object comes from `returns fresh C` only, so `Ref` is no result type outside a client module.
+        s.trusted.forEach { t -> (t.returns + t.ghosts).forEach { type(it.type, if (s.client) VIPER_TYPES else VIPER_TYPES - "Ref", "result type") } }
         s.trusted.forEach { t -> t.named.filterNotNull().forEach { type(it.type, CLIENT_VALUE_TYPES, "parameter type") } }
         s.obligations.forEach { o -> o.types.forEach { type(it, CLIENT_VALUE_TYPES, "obligation argument type") } }
         s.probes.forEach { p -> p.params.forEach { type(it.type, VIPER_TYPES, "parameter type") } }
