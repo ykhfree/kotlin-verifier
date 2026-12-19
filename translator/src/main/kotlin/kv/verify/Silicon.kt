@@ -1,5 +1,6 @@
 package kv.verify
 
+import org.jetbrains.kotlin.config.KotlinCompilerVersion
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -36,6 +37,24 @@ object Silicon {
         if (missing.isNotEmpty()) {
             throw SiliconMissing("Silicon is not installed: missing ${missing.joinToString()}. Set VIPER_HOME (or --viper-home) to a Viper release's tools directory.")
         }
+    }
+
+    /**
+     * The tool versions behind the result of [run]: kv, its Kotlin compiler, Silicon as [run] printed it, Z3, and the
+     * JDK that runs kv and Silicon. kv knows its version only from its jar.
+     */
+    fun versions(
+        home: File,
+        run: SiliconRun,
+    ): String {
+        val z3 = ProcessBuilder(z3(home).path, "--version").redirectErrorStream(true).start().inputStream.bufferedReader().use { it.readText() }
+        return listOf(
+            "kv ${Silicon::class.java.`package`.implementationVersion ?: "(not from a jar)"}",
+            "Kotlin compiler ${KotlinCompilerVersion.VERSION}",
+            BANNER.find(run.output)?.value ?: "Silicon (it printed no version)",
+            z3.trim(),
+            "JDK ${System.getProperty("java.runtime.version")}",
+        ).joinToString()
     }
 
     private fun jar(home: File) = File(home, "backends/viperserver.jar")
@@ -120,6 +139,7 @@ sealed interface SiliconOutcome {
     ) : SiliconOutcome
 }
 
+private val BANNER = Regex("""^Silicon \d.*$""", RegexOption.MULTILINE)
 internal val SUCCESS = Regex("""^Silicon finished verification successfully""", RegexOption.MULTILINE)
 internal val SUMMARY = Regex("""^Silicon found (\d+) errors?""", RegexOption.MULTILINE)
 // With 10 or more errors, Silicon pads the index: `[ 0]` ... `[ 9]`, `[10]`.

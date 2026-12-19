@@ -77,6 +77,8 @@ class AspectVerifyTest {
         assertEquals(listOf(Verdict.PROVEN), report.rows.map { it.verdict }.distinct(), text)
         assertTrue(text.lines().any { it == "Audited files (a state field is internal, so the tool looked for unread source files in ${d.canonicalPath}): Aspect.kt" }, text)
         assertTrue(text.lines().any { it.startsWith("Unsupported: state m is internal") && "Wipe.java" in it }, text)
+        assertTrue("  Code outside the audit: test sources, generated sources, other source sets of the module and Java code of other modules may write an internal state field" in text, text)
+        assertTrue("Token template" !in text, text)
         assertEquals(ModuleVerdict.PROVEN, f.verified().verdict)
     }
 

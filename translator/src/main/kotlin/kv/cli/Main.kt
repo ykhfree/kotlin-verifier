@@ -342,6 +342,9 @@ private fun verdictExit(
         ModuleVerdict.ERROR -> 4
     }
 
+/** The jars and class directories the sources were compiled against: the file names show the library versions. */
+private fun classpathLine(options: Options): String = "Compile classpath: " + options.classpath.joinToString { it.name }.ifEmpty { "none" }
+
 private fun verify(
     options: Options,
     out: PrintStream,
@@ -364,6 +367,7 @@ private fun verify(
             }
         if (draft) out.println(DRAFT_LINE)
         out.print(report.render())
+        out.println(classpathLine(options))
         out.println("Viper program: ${vpr.path}")
         return verdictExit(report.verdict, draft)
     }
@@ -376,6 +380,7 @@ private fun verify(
         }
     if (draft) out.println(DRAFT_LINE)
     out.print(report.render())
+    out.println(classpathLine(options))
     out.println("Viper program: ${vpr.path}")
     return verdictExit(report.verdict, draft)
 }

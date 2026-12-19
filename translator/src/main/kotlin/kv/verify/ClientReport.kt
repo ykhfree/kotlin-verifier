@@ -66,6 +66,8 @@ data class ClientReport(
     /** The isolation runs of the full failing set (DESIGN-E 5.2): count and wall clock seconds; 0 if pass 1 verified. */
     val isolationRuns: Int = 0,
     val isolationSeconds: Double? = null,
+    /** The versions of the tools ([Silicon.versions]); null if Silicon did not run. */
+    val tools: String? = null,
 )
 
 /** The assumption texts of DESIGN-E 4, by ID: what it says when on, and when off. */
@@ -143,9 +145,10 @@ fun verifyClient(
     vpr.absoluteFile.parentFile.mkdirs()
     vpr.writeText(emitted.text)
     val run = Silicon.run(vpr, home, budget)
+    val tools = Silicon.versions(home, run)
     val outcome = classify(run, budget)
-    val first = findings(emitted, outcome) ?: return errorReport(module, sidecar, emitted, (outcome as SiliconOutcome.Abnormal).reason, run.seconds)
-    if (first.isEmpty()) return report(module, sidecar, emitted, first, run.seconds, 0, null)
+    val first = findings(emitted, outcome) ?: return errorReport(module, sidecar, emitted, (outcome as SiliconOutcome.Abnormal).reason, run.seconds).copy(tools = tools)
+    if (first.isEmpty()) return report(module, sidecar, emitted, first, run.seconds, 0, null).copy(tools = tools)
     // The full failing set: each switchable ID alone, and none (the checks that are always on).
     val keeps = switchableIds(sidecar) + "none"
     val start = System.nanoTime()
@@ -165,10 +168,10 @@ fun verifyClient(
             }.map { it.get() }
         val seconds = (System.nanoTime() - start) / 1e9
         runs.firstOrNull { it.second == null }?.let { (keep, _, reason) ->
-            return errorReport(module, sidecar, emitted, "isolation run $keep: $reason", run.seconds)
+            return errorReport(module, sidecar, emitted, "isolation run $keep: $reason", run.seconds).copy(tools = tools)
         }
         val all = (first + runs.flatMap { it.second!! }).distinct()
-        return report(module, sidecar, emitted, all, run.seconds, keeps.size, seconds)
+        return report(module, sidecar, emitted, all, run.seconds, keeps.size, seconds).copy(tools = tools)
     } finally {
         pool.shutdownNow()
     }
@@ -304,7 +307,9 @@ fun ClientReport.render(): String {
     line("  Free values: " + module.entries.flatMap { e -> e.free.map { "${it.local.name} <- ${it.kotlin}" } }.joinToString().ifEmpty { "none" })
     line("  Trusted models: ${sidecar.uses.joinToString { it.model.text }}")
     line("  Trusted project functions: " + sidecar.trusted.joinToString { "${it.fn.text} (reviewed: ${it.reviewed})" }.ifEmpty { "none" })
+    line("  Versions: the trusted models describe JDK 21 and the library versions their sources name; the versions the program runs with are not checked")
     line("  Tasks: a task's precondition is what its spawn site gives it (DESIGN-E 3.4); the spawn's exhale checks it")
+    tools?.let { line("Tools: $it") }
     val noEffect = module.ledger.filter { it.kind == DispositionKind.NO_EFFECT }.distinctBy { it.what }
     line("No effect (checked by the lowering): " + noEffect.joinToString { "${it.what} ${it.pos.line}:${it.pos.col}" }.ifEmpty { "none" })
     val notModeled = module.ledger.filter { it.kind == DispositionKind.NOT_MODELED }.distinctBy { it.what }

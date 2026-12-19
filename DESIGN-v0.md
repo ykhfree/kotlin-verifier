@@ -1166,6 +1166,8 @@ L3 연결 자리 (v0에서는 구현하지 않음):
 9. action 안에서는 예외가 나지 않는다. 도구는 "던지지 않음" 연산만 허용해서 이것을 확인한다. `Error`는 치명적이라고 가정한다.
 10. `Semaphore`와 `AtomicBoolean` 객체는 소유한 `LockInfo`에만 속한다. 도구가 평탄화 조건으로 확인한다.
 
+보고서의 위치 (2026-12-19): 1, 2는 `Keys`, 3은 `Free values`, 4는 `Long unbounded`, 5는 `Token template`, 6은 `Trusted project functions`, 7은 `Trusted models`, 8은 `Init`, 9는 `Errors` 줄이다. 10은 도구가 확인하므로 싣지 않는다. 신뢰 모델의 버전 가정은 `Versions`, 도구 버전은 `Tools` 줄이다.
+
 ## 부록 C. 근거
 
 | 출처 | 쓴 곳 |

@@ -125,6 +125,8 @@ data class Report(
     val reach: Reachability? = null,
     /** The property check (pass 2); null if it did not run. */
     val propertyCheck: PropertyCheck? = null,
+    /** The versions of the tools ([Silicon.versions]); null if Silicon did not run. */
+    val tools: String? = null,
 )
 
 /** The rows with an action's verdict and sub-status: actions, stray actions and reserve steps (DESIGN-D.md 6.7). */
@@ -358,6 +360,14 @@ fun Report.render(): String {
         val reserved = if (module.operations.any { it.reserve != null && it.action.status == Status.Supported }) " or reserved" else ""
         line("  Init: the ghost records are allocated by an inhale with no record issued$reserved (trusted)")
     }
+    line("  Keys: each action is proven for one key; compute is atomic per key and calls its function once, and an action on another key shares only atomic counters with it (DESIGN-v0.md appendix B 1-2)")
+    module.types.filter { "\${Long}" in it.template.orEmpty() }.forEach { line("  Token template: ${it.name} \"${it.template}\" gives different strings for different counter values (DESIGN-v0.md appendix B 5)") }
+    line("  Errors: an Error (for example OutOfMemoryError) is fatal: no action runs after one (DESIGN-v0.md appendix B 9)")
+    if (module.audit?.searched?.isNotEmpty() == true) {
+        line("  Code outside the audit: test sources, generated sources, other source sets of the module and Java code of other modules may write an internal state field (DESIGN-B.md 2.1 rule 6, UB6)")
+    }
+    line("  Versions: the trusted models describe JDK 21 and the library versions their sources name; the versions the program runs with are not checked")
+    tools?.let { line("Tools: $it") }
     module.audit?.let { a ->
         val why = if (a.searched.isEmpty()) "the state fields are private, so the audit needs the module file only" else "a state field is internal, so the tool looked for unread source files in ${a.searched.joinToString()}"
         line("Audited files ($why): ${a.files.joinToString()}")
@@ -425,7 +435,6 @@ private fun Report.instanceAssumptions(): List<String> {
     module.types.filter { it.kclass != null }.forEach { t ->
         out += "Key equality: == on ${t.name} is ${t.kclass!!.replace('/', '.')}.equals (${TrustedModels.keyClasses[t.kclass.replace('/', '.')] ?: "no source"})"
     }
-    out += "Test sources are not audited: they may write an internal state field (DESIGN-B.md 2.1 rule 6, UB6)"
     sidecar.trusted.filter { it.fresh != null }.forEach { t ->
         out += "Trusted ${t.shortName}: a person read that every call that can throw runs before the ${t.fresh!!.text} constructor, and that the constructor and the calls reach no state or operation of this module; the tool checks direct calls only (DESIGN-B.md 3.4, 9.4 question 6)"
     }
@@ -524,7 +533,7 @@ fun verify(
                 val run2 = Silicon.run(pass2File, home, pass2Budget, skipProbes(pass2))
                 report.withPropertyCheck(pass2, classify(run2, pass2Budget), run2.seconds)
             }
-        return checked.withReachability(reachability(clone, cloneRun.get(), budget))
+        return checked.withReachability(reachability(clone, cloneRun.get(), budget)).copy(tools = Silicon.versions(home, run))
     } finally {
         pool.shutdownNow()
     }

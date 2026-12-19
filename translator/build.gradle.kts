@@ -81,6 +81,15 @@ application {
     mainClass.set("kv.cli.MainKt")
 }
 
+// The kv version in the report's Tools line is the git commit. It is in the jar only, so a commit does not make the
+// tests, which run from the class directories, out of date.
+val commit =
+    providers.exec {
+        commandLine("git", "describe", "--always", "--dirty")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }
+tasks.jar { manifest { attributes("Implementation-Version" to commit) } }
+
 // req-shield's library modules compile with these flags.
 val reqShieldKotlincArgs = "-language-version 2.0 -api-version 2.0 -jvm-target 17 -Xjsr305=strict"
 

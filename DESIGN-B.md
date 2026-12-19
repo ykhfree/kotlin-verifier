@@ -453,7 +453,7 @@ method <op>(S: Ref, k: <Key>, <named free values...>) returns (<result>: <T>, ex
 ### 5.5 보고서
 
 1. "Spec to review"에 `set-once`, `fresh`/`throws` 주장, `reviewed` 문구를 더한다.
-2. "Assumptions"에 더한다: `set-once` map의 경쟁 읽기 계약, `Method.equals`를 `==`로 둠, test 소스를 감사하지 않음(`internal` 필드), 생성자의 효과(3.4절의 사람 검토).
+2. "Assumptions"에 더한다: `set-once` map의 경쟁 읽기 계약, `Method.equals`를 `==`로 둠, test 소스, 생성된 소스, 다른 모듈의 Java 코드를 감사하지 않음(`internal` 필드), 생성자의 효과(3.4절의 사람 검토).
 3. `MI_OWN` 실패는 "map 값이 이 모듈이 만든 객체가 아니거나, 두 key가 한 객체를 공유한다"로 보고한다. 이 Aspect에서는 `CLAUDE.md:27`의 "per annotated method"다.
 4. "Audited files" 줄에 감사한 파일과 도구가 찾아본 폴더를 모두 싣는다 (2.1절 규칙 6).
 

@@ -291,12 +291,16 @@ kv spec snapshot | stale | restamp | check | cells   # 자연어 명세 → side
 
 INCOMPLETE는 "일부만 증명됨"이 아니다. 모델링하지 않은 action이 불변식을 깰 수 있다. 그래서 다른 action의 증명은 "모델링한 action만 있을 때"의 증명이다.
 
-PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 있다 (전체 목록은 `DESIGN-v0.md` 부록 B). 보고서의 `Assumptions` 줄이 해당 모듈의 가정을 싣는다.
+PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 있다 (전체 목록은 `DESIGN-v0.md` 부록 B). 보고서의 `Assumptions` 줄이 해당 모듈의 가정을 싣는다. `Tools` 줄은 kv, Kotlin 컴파일러, Silicon, Z3, JDK의 버전을 싣고, `Compile classpath` 줄은 컴파일에 쓴 jar 이름을 싣는다. 아래는 주요 가정이다.
 1. `ConcurrentHashMap.compute`는 key마다 원자적이고, 함수를 정확히 한 번 부른다.
 2. `Long`은 무한 정수다. 지점마다 진단만 낸다.
 3. action 밖에서 읽은 값(시계, 경쟁 읽기, 인스턴스 값)은 임의 값이다.
 4. `trusted fun`의 계약은 사람이 본문을 읽고 확인했다.
 5. 로그와 거부 카운터는 모델 상태에 영향이 없다.
+6. 다른 key의 action은 원자적 카운터만 공유한다. 그래서 key 하나씩 증명한다.
+7. 토큰 템플릿(`"local-" + n`)은 카운터 값이 다르면 다른 문자열을 만든다.
+8. `Error`(예: `OutOfMemoryError`)는 치명적이다. 그 뒤에 실행되는 action은 없다.
+9. 신뢰 모델은 JDK 21과 모델 출처에 적힌 라이브러리 버전의 동작이다. 프로그램을 실행하는 버전과 같은지는 확인하지 않는다.
 
 상태 필드가 `private`이면 도구는 모듈 파일만 감사한다. `internal`이면 같은 소스 세트(`src/main` 등)의 모든 파일을 감사해야 한다. `source`에서 빠진 `.kt` 파일이나 `.java` 파일이 있으면 판정은 INCOMPLETE다. 보고서의 `Audited files` 줄이 감사한 파일과 도구가 찾아본 폴더를 싣는다.
 

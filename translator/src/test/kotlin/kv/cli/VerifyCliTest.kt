@@ -53,6 +53,15 @@ class VerifyCliTest {
         val (exit, out, err) = verify("core")
         assertEquals(0, exit, out + err)
         assertTrue("module: PROVEN" in out.lines().first(), out)
+        // The assumptions of DESIGN-v0.md appendix B that the report did not name before 2026-12-19, and the versions.
+        for (part in listOf("Keys: each action is proven for one key", "Token template: Token \"local-\${Long}\"", "Errors: an Error", "Versions: the trusted models describe JDK 21")) {
+            assertTrue(out.lines().any { it.startsWith("  $part") }, "$part\n$out")
+        }
+        // lockMap is private: code outside the module file cannot reach it.
+        assertTrue("Code outside the audit" !in out, out)
+        val tools = out.lines().single { it.startsWith("Tools: ") }
+        assertTrue(Regex("""Tools: kv .+, Kotlin compiler \d+\.\d+\.\d+, Silicon \d\S* \(.+\), Z3 version \d+\.\d+\S* .*, JDK \d+.*""").matches(tools), tools)
+        assertEquals("Compile classpath: ${ReqShield.classpath.joinToString { it.name }}", out.lines().single { it.startsWith("Compile classpath: ") })
     }
 
     @Test
