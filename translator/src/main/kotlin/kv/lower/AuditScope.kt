@@ -37,8 +37,8 @@ internal fun sourceSetOf(
 /** The source sets of the audited files of [index]: the directories that may hold another writer of an internal field. */
 private fun sourceSets(index: FirIndex): List<File> = index.all.map { sourceSetOf(it.path, it.packageDirective.packageFqName.asString()) }.distinct()
 
-/** The .java files that cannot hold a statement. */
-private val DECLARATION_FILES = setOf("module-info.java", "package-info.java")
+/** The one .java file that can declare no class. A package-info.java can: javac compiles a class declared in it. */
+private const val MODULE_INFO = "module-info.java"
 
 /** What the module audit read: the files of [index], named relative to the source set of the module file. */
 internal fun auditScope(
@@ -63,7 +63,7 @@ internal fun unaudited(
     val audited = ctx.index.all.map { it.path }.toSet()
     val missing =
         sourceSets(ctx.index).flatMap { set ->
-            set.walk().filter { it.isFile && it.extension in setOf("kt", "java") && it.name !in DECLARATION_FILES && it.canonicalFile !in audited }
+            set.walk().filter { it.isFile && it.extension in setOf("kt", "java") && it.name != MODULE_INFO && it.canonicalFile !in audited }
                 .map { it.relativeTo(set).invariantSeparatorsPath }
         }.distinct().sorted()
     if (missing.isEmpty()) return null

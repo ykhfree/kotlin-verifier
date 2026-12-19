@@ -476,7 +476,7 @@ class SectionTest {
         val m = AspectFixture(otherFiles = mapOf("Other.kt" to "package fixture\n\nfun spare(): Int = 1\n")).loweredBeside("Wipe.kt", "legacy/Wipe.java", "notes.md", "module-info.java", "legacy/package-info.java")
         assertTrue(m.incomplete)
         val message = m.unsupportedMessages().single()
-        assertTrue("state m is internal" in message && "not audited: Wipe.kt, legacy/Wipe.java (" in message, message)
+        assertTrue("state m is internal" in message && "not audited: Wipe.kt, legacy/Wipe.java, legacy/package-info.java (" in message, message)
         assertEquals(AuditScope(files = listOf("Aspect.kt", "Other.kt"), searched = listOf(File(dir, "f${n - 1}").canonicalPath)), m.audit)
         assertEquals(emptyList(), checkWellFormed(m))
     }
