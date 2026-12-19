@@ -1,10 +1,12 @@
 // Gradle init script for kv --classpath.
 // It adds the task kvClasspath to each project that applies the java plugin (the Kotlin JVM plugin applies it).
-// The task prints the main compile classpath of that project.
+// The task prints the main compile classpath of that project. If the project has Java sources, it also prints the
+// directory of their classes, because kv compiles the Kotlin files only. Run ./gradlew classes first.
 // Usage, in the target project: ./gradlew -q -I /path/to/kv-classpath.gradle :module:kvClasspath
 allprojects {
     pluginManager.withPlugin("java") {
-        def cp = sourceSets.main.compileClasspath
+        def main = sourceSets.main
+        def cp = main.compileClasspath + (main.java.files.any { it.name.endsWith(".java") } ? files(main.java.classesDirectory) : files())
         tasks.register("kvClasspath") {
             doLast { println(cp.asPath) }
         }

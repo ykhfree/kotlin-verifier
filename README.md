@@ -50,6 +50,9 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    java -version
    ```
 
+   - JDK 17과 25에서도 예제가 PROVEN이다. 25에서는 JVM 경고가 나온다.
+   - 빌드한 JDK보다 낮은 JDK로 `kv`를 실행하지 않는다. 21로 빌드한 `kv`는 17에서 실행되지 않는다.
+
 2. Viper(증명기 Silicon과 Z3)를 받는다. 아래 명령은 Apple Silicon Mac용 파일을 받는다.
 
    ```bash
@@ -213,6 +216,7 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    CP=$(cat /tmp/cp.txt)
    ```
 
+   - 모듈에 `.java` 파일이 있으면 스크립트가 그 class 폴더(`build/classes/java/main`)도 출력한다. `kv`는 `.kt` 파일만 컴파일하기 때문이다. 그래서 2번의 `./gradlew classes`를 먼저 실행해야 한다.
    - Maven 프로젝트에서는 확인하지 않았다. `CP`는 대상 코드가 컴파일에 쓰는 jar와 class 폴더를 `:`로 이은 값이다. Kotlin 표준 라이브러리가 꼭 들어 있어야 한다.
 
 4. 후보를 찾는다. 도구가 `ConcurrentHashMap` 호출마다 파일 위치, 클래스, 함수를 한 줄씩 출력한다.
@@ -229,6 +233,8 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    - `source`에는 대상 코드가 참조하는 같은 모듈의 파일이 모두 들어가야 한다. 그래서 보통 `src/main/kotlin` 같은 폴더를 준다. 파일 하나만 주면 다른 파일의 클래스를 찾지 못해 컴파일이 실패한다.
    - L1 토큰 프로토콜과 L3 client 프로토콜은 이름만 바꿔서는 안 된다. 상태, 토큰 형식, 성질을 그 구현에 맞게 다시 써야 한다. 참고할 sidecar는 `specs/reqshield/keylocallock.core.kv`(L1, `keylocallock.common.kv`를 include한다)와 `specs/reqshield/reqshield.core.kv`(L3)다. 문법은 `DESIGN-v0.md`(L1)와 `DESIGN-E.md`(L3)에 있다. 이 두 모양의 따라하기는 아직 없다.
    - `review intent`가 없으면 `ensures`와 `invariant`는 서명 없이도 통과한다. 이 절을 `true`로 약하게 고쳐도 PROVEN이다. 보고서의 `Unsigned clauses` 줄이 서명 없는 절을 싣는다. 예제의 sidecar도 이 경우다.
+   - `review intent` 줄 자체는 서명이 덮지 않는다. 이 줄을 지우면 이 줄이 요구하는 검사가 모두 꺼진다. 그래서 이 줄이 남아 있는지 사람이 본다.
+   - `hole`과 `invariant`의 trigger(`{ ... }`)에는 `has(S, x)`를 쓰지 않는다. 대신 `S.m[x]`를 쓴다.
    - 참고 sidecar는 `review intent` 아래에 있다. 그래서 의도 절마다 `source` 줄과 서명(`reviewed`)이 필요하다. 서명하기 전에는 `kv resolve`, `kv lower`, `kv verify`에 `--draft`를 붙이면 서명 없는 의도 절이 오류가 아니다. 이때 `kv verify`의 PROVEN은 exit code가 0이 아니라 5다.
 6. `trusted fun`의 `reviewed` 줄에서 `sha256 "..."`을 뺀 채로 이름을 묶는다.
 
@@ -259,6 +265,8 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
 | 증상 | 원인 | 할 일 |
 |---|---|---|
 | `kv: compilation failed` (exit 4) | 대상 코드가 컴파일되지 않는다 | `CP`에 필요한 jar가 모두 있는지 본다. 대상 프로젝트를 먼저 빌드한다. `source`가 파일 하나이면 폴더로 바꾼다 (5단계 5번). 프로젝트가 특별한 컴파일러 옵션을 쓰면 `--kotlinc "옵션"`으로 준다 |
+| `kv: compilation failed`이고 대상 코드가 컴파일러 플러그인(예: `kotlinx.serialization`)을 쓴다 | `kv`는 프로젝트의 플러그인을 자동으로 싣지 않는다 | `--kotlinc "-Xplugin=플러그인.jar"`를 준다. jar는 대상 프로젝트의 Kotlin 버전이 아니라 `kv`의 Kotlin 버전(2.4.21)용이어야 한다. 맵 필드가 `private`이면 다른 방법도 있다. `source`에 그 파일 하나만 주고, 프로젝트의 class 폴더를 `CP`에 넣는다 |
+| `INCOMPLETE`이고 보고서가 `.java` 파일을 `not audited`로 싣는다 | 맵 필드가 `internal`이면 같은 모듈의 Java 코드도 맵을 바꿀 수 있다. 도구는 Java 파일을 읽지 못한다 | 맵 필드를 `private`으로 바꾼다 |
 | `kv: Silicon is not installed` (exit 4) | Viper 경로가 틀렸다 | 1단계 2번을 확인한다. 다른 곳에 풀었으면 `VIPER_HOME`을 그 `tools` 폴더로 정한다 |
 | `error[unknown-key-class]` 또는 `error[kotlin-type]: state m needs a ConcurrentHashMap<String, ...>` | key 타입이 맞지 않는다. `opaque`는 `String` key, `opaque java.lang.reflect.Method`는 `Method` key만 받는다 | key가 `String`이면 `type X = opaque`, `Method`이면 `type X = opaque java.lang.reflect.Method`로 쓴다. 그 밖의 key 타입(예: `Long`)은 지원하지 않는다 |
 | `error[missing-fingerprint]` | `trusted fun`에 서명이 없다 | 본문을 읽고 메시지의 `sha256` 값을 `reviewed` 뒤에 붙인다 (5단계 6번) |
@@ -369,6 +377,15 @@ anchor는 `jira:10042#description/23025083`처럼 생겼다. 뒤의 8자리는 �
 
 ## 알려진 한계
 
+- 코드를 고치지 않고 검증하지만, 코드가 아래 모양이어야 한다. aspect 캐시에서 다음 코드는 지원하지 않는다.
+  - key 타입이 `String`이나 `java.lang.reflect.Method`가 아닌 맵 (`Long`, `UUID`, `data class` 등)
+  - `ConcurrentHashMap(64)`처럼 인자를 준 초기화, `ConcurrentMap`이나 `MutableMap`으로 선언한 필드
+  - 맵 전체를 비우는 `clear()`
+  - `object`에 둔 캐시. 도구는 `object`를 토큰 프로토콜로만 증명한다. 캐시는 클래스로 둔다
+  - `computeIfAbsent(k) { Session(it) }`처럼 람다에서 생성자를 바로 부르는 코드. 생성은 `trusted fun`으로 적을 함수에 둔다
+  - 생성 함수가 `Session(k).also { ... }`처럼 생성자 호출이 아닌 식을 반환하는 코드
+  - 생성자로 주입받은 함수나 인터페이스(loader)로 값을 만드는 코드
+- L1 토큰 프로토콜의 토큰은 카운터로 만든 문자열만 된다(예: `"local-" + n`). `UUID` 토큰은 지원하지 않는다.
 - 위의 세 가지 모양만 다룬다. Reactor(`Mono` 사슬)로 쓴 client 프로토콜은 아직 읽지 못한다.
 - `compute` 앞의 지역 변수에서 계산한 값을 맵 값에 저장하면, 동작이 맞아도 FAILED일 수 있다. 도구가 그 계산을 번역하지 않아서 임의 값으로 보기 때문이다. `val expiresAt = now + timeout`을 `compute` 앞에 두는 코드가 그 예다. 그런 값은 `compute` 안에서 계산한다.
 - `compute` 안에서 모듈 상태가 아닌 `AtomicLong`을 증가시키면 UNSUPPORTED다. 통계용 카운터는 `compute` 밖에서 증가시킨다. 도구는 그런 카운터의 정확성을 증명하지 않는다.
