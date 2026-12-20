@@ -11,5 +11,6 @@ use reactor.Mono.fromCallable
 
 // The map key: a person reads that it depends only on the cache key and the lock type, and that no two pairs share a key.
 trusted fun KeyLocalLock.completeKey(kotlin.String, com.linecorp.cse.reqshield.reactor.LockType) = key lockKey
+  reviewed "ykhfree 2026-12-20: compared with the source text and the code" sha256 "631adfb80771ec98"
 
 include "keylocallock.common.kv"

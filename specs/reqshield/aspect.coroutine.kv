@@ -14,5 +14,6 @@ trusted fun ReqShieldAspect.createReqShield(org.aspectj.lang.ProceedingJoinPoint
 
 // The map key: a person reads that the method depends only on the join point.
 trusted fun ReqShieldAspect.getTargetMethod(org.aspectj.lang.ProceedingJoinPoint) = key
+  reviewed "ykhfree 2026-12-20: compared with the source text and the code" sha256 "14ac2a2a1b5f67c9"
 
 include "aspect.common.kv"

@@ -37,6 +37,7 @@ use kotlin.collections.getOrPut
 operation getOrCreate = fun ReqShieldAspect.getOrCreateReqShield {
   key k = call getTargetMethod(joinPoint)
     source "CLAUDE.md#key-components/5" quote "One `ReqShield` instance per annotated method" sha256 "c90f752489aa4e54"
+  reviewed "ykhfree 2026-12-20: compared with the source text and the code" sha256 "9e9d1f5ba8c9ae74"
   free thrown = call createReqShield    // named, so the probe can fix it
   result res
   ensures P_same: !exc ==> res != null && has(S, k) && S.m[k] == res

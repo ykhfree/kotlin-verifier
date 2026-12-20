@@ -9,5 +9,6 @@ state seq: Counter            = tokenSequence
 
 // The map key: a person reads that it depends only on the cache key and the lock type, and that no two pairs share a key.
 trusted fun lockKeyOf(kotlin.String, com.linecorp.cse.reqshield.kotlin.coroutine.LockType) = key lockKey
+  reviewed "ykhfree 2026-12-20: compared with the source text and the code" sha256 "f21be2b6a4871400"
 
 include "keylocallock.common.kv"
