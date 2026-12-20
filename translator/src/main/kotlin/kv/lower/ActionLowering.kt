@@ -343,8 +343,7 @@ internal class ActionLowering(
     fun run(): Lowered {
         mark(call)
         markAll(found.receiver)
-        val keyArg = call.arguments[0]
-        key = keyValue(keyArg)
+        key = keyValue(found.key)
         names += "k"
         val local = found.scopes.find { it is FirNamedFunction && it.visibility == Visibilities.Local }
         if (local != null) {

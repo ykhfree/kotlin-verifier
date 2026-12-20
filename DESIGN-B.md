@@ -146,6 +146,8 @@ FIR이 보여 준 사실 (core-spring, 측정):
 
 알려진 빈틈: key를 `(joinPoint.signature as MethodSignature).method`로 바꾸는 변이는 B에서 PROVEN이다. key가 두 경우 모두 임의 자유 값이기 때문이다. `P_key`만 이 변이를 잡는다.
 
+2026-12-20: key 절(DESIGN-v0.md 4.2)이 이 빈틈을 닫는다. `getOrCreate`의 `key k = call getTargetMethod(joinPoint)` 때문에 위 변이는 `key-mismatch` 오류(종료 코드 4)다. 변이 `KEY`가 이것을 고정한다 (`aspect-mutants-expected.txt`). 이것은 `P_key`의 앞부분(key = 대상 메서드)이다. 뒷부분(key `m`의 객체가 `m`의 어노테이션으로 설정됨)은 아직 확인하지 않는다.
+
 ## 2. 모델
 
 ### 2.1 모듈 = Aspect 인스턴스

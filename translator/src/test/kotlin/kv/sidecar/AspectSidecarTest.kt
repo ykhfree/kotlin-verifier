@@ -89,7 +89,7 @@ class AspectSidecarTest {
             assertEquals(emptyList(), resolution.unsupported, module)
             val b = resolution.bindings.associateBy { it.sidecar }
             assertEquals(
-                setOf("module ${outcome.sidecar!!.modules.single().fqn.text}", "class Shield", "state m", "trusted createReqShield", "operation getOrCreate", "action getOrCreate", "free getOrCreate.thrown"),
+                setOf("module ${outcome.sidecar!!.modules.single().fqn.text}", "class Shield", "state m", "trusted createReqShield", "trusted getTargetMethod", "operation getOrCreate", "action getOrCreate", "key getOrCreate", "free getOrCreate.thrown"),
                 b.keys,
                 module,
             )
@@ -126,7 +126,8 @@ class AspectSidecarTest {
     fun `reports a fresh trusted function without a reviewed note`() {
         copySpecs()
         val file = File(dir, "aspect.webflux.kv")
-        file.writeText(file.readText().replace(Regex("\n  reviewed \"[^\"]*\"( sha256 \"[0-9a-f]*\")?"), ""))
+        // The first note is the factory's; the key function keeps its own.
+        file.writeText(file.readText().replaceFirst(Regex("\n  reviewed \"[^\"]*\"( sha256 \"[0-9a-f]*\")?"), ""))
         assertSingleError(resolve("webflux").errors, "unreviewed", "aspect.webflux.kv", at("aspect.webflux.kv", "trusted fun"))
     }
 

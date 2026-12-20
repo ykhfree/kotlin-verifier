@@ -91,6 +91,7 @@ internal class ClientChecks(
         val what = "trusted ${t.kind.keyword} ${t.fn.text}"
         val params = t.named.filterNotNull().map { it.name.text }
         val results = t.returns.map { it.name.text }
+        if (t.key) err(t.pos, "client-decl", "$what: a client module has no map, so no key function")
         for ((kind, use) in listOfNotNull(t.creates?.let { "creates" to it }, t.consumes?.let { "consumes" to it })) {
             obligation(use.obligation, use.args.size, "$kind of $what")
             use.args.filter { it.text !in params + results }.forEach {
@@ -159,6 +160,7 @@ internal class ClientChecks(
     private fun operation(op: OperationDecl) {
         for (item in op.items) {
             when (item) {
+                is KeyItem -> err(item.pos, "client-item", "a client operation has no atomic action, so no key clause")
                 is IssueItem, is AllowanceItem -> err(item.pos, "client-item", "a client operation has no ghost record, so no issue rule or allowance clause (DESIGN-E 6.2)")
                 is FreeItem ->
                     if (item.source is FreeSource.Call || item.source is FreeSource.Local) {

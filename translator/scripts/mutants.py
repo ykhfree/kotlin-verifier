@@ -27,8 +27,9 @@ With --roots-only it stops after step 2 and prints `<unit> <mutant> <root>` per 
 
 Exit code: 0 every row matches; 1 a row does not match; 2 a script error (bad usage, an edit that does not match
 exactly once, a mutant that does not compile: rule 3, never counted as a verdict).
-UNSUPPORTED or ERROR is never expected, so it always fails the script (rule 4). One exception: a client suite row may
-expect INCOMPLETE, for a mutant whose construct the tool does not translate by design (coroutine K5).
+UNSUPPORTED or ERROR always fails the script if the row does not expect it (rule 4). Two kinds of row may: a client suite row
+may expect INCOMPLETE, for a mutant whose construct the tool does not translate by design (coroutine K5); and a row may
+expect ERROR with the sidecar error codes in the obligations column, for a mutant that the resolver refuses (KEY).
 """
 import argparse
 import concurrent.futures
@@ -73,6 +74,9 @@ EDITS = {
     "SB5": [("if (now > existing.expiresAt && existing.isHeld.compareAndSet(true, false)) {", "if (now > existing.expiresAt) {")],
     # Control 104: no CAS in the sweep (equivalent for the same reason).
     "SB5b": [("if (lockInfo.isHeld.compareAndSet(true, false)) {", "if (true) {")],
+    # tryLock uses one key for both lock types. Only the key clause names this defect: the proof takes the key as given.
+    "KEY": [("        val completeKey = lockKeyOf(key, lockType)\n        val now = nowToEpochTime()\n",
+             "        val completeKey = lockKeyOf(key, LockType.CREATE)\n        val now = nowToEpochTime()\n")],
     # Refactoring control R1: unLock clears the token right before it removes the entry.
     "R1": [
         ("                return@compute null\n            }\n            existing\n",
@@ -96,8 +100,14 @@ EDITS = {
 # unLock run inside `Mono.fromCallable { ... }`, so they are indented 4 more spaces; its tryLock releases the
 # semaphore before it clears the token, and its unLock logs between the release block and `existing`.
 VARIANT_EDITS = {
-    "core": {"SB4": [("tokenCounter.incrementAndGet()", "tokenCounter.get()")]},
+    "core": {
+        "SB4": [("tokenCounter.incrementAndGet()", "tokenCounter.get()")],
+        "KEY": [("        val completeKey = buildLockKey(key, lockType)\n        val now = nowToEpochTime()\n",
+                 "        val completeKey = buildLockKey(key, LockType.CREATE)\n        val now = nowToEpochTime()\n")],
+    },
     "reactor": {
+        "KEY": [("            val completeKey = completeKey(key, lockType)\n            val now = nowToEpochTime()\n",
+                 "            val completeKey = completeKey(key, LockType.CREATE)\n            val now = nowToEpochTime()\n")],
         "SB2": [
             ("            val released = AtomicBoolean(false)\n",
              "            val released = AtomicBoolean(false)\n            val sawMatch = lockMap[completeKey]?.token == token\n"),
@@ -213,6 +223,9 @@ ASPECT_EDITS = {
     "M7": [get_or_create("        val created = createReqShield(joinPoint)\n"
                          "        reqShieldMap.putIfAbsent(getTargetMethod(joinPoint), created)\n"
                          "        return created\n")],
+    # KEY: the method of the signature, not the most specific method of the target class. Only the key clause names this
+    # defect (DESIGN-B.md 1.6): the proof takes the key as given.
+    "KEY": [get_or_create("        reqShieldMap.computeIfAbsent((joinPoint.signature as MethodSignature).method) { createReqShield(joinPoint) }\n", block=False)],
 }
 # The M6 edit of the other two modules: their around functions differ from core-spring's, so the stray remove goes
 # into a try around the getOrCreateReqShield call (the same mutant: a failure path that drops the mapping).
@@ -667,6 +680,8 @@ ROW = re.compile(r"^  (?:action (\S+)|(stray action \S+|step reserve \S+))\s+\S+
 OTHERS = re.compile(r"^  ((?:init|lemma \S+|probe) (?:PROVEN|FAILED|UNSUPPORTED|ERROR)(?: · |$))+")
 # A generated obligation is named by what the tool generated (e.g. MI_OWN), without Silicon's reason in parentheses.
 FINDING = re.compile(r"^      (?P<msg>[^:]+): (?:sidecar (?P<id>.+?) [\w./-]+\.kv:\d+:\d+|generated (?P<gen>[^()]+?)(?: \(.*\))?$|(?P<other>kotlin .+|no source range .+))")
+# A sidecar error that `kv verify` prints to stderr.
+SIDECAR_ERROR = re.compile(r": error\[([\w-]+)\]: ")
 # One error of the property check (pass 2) of a FAILED action; after the prefix, the text of a finding.
 PASS2 = "        pass 2 (property check): "
 
@@ -815,15 +830,17 @@ def run_one(args, suite, variant, mutant):
     first = next((line for line in p.stdout.splitlines() if "module: " in line), "")
     if p.stdout and "module: %s" % verdict not in first:
         raise ScriptError("%s %s: exit code says %s, the report says %r" % (variant, mutant, verdict, first))
+    errors = set(SIDECAR_ERROR.findall(p.stderr))
     if suite.client:
         props = parse_client_report(p.stdout)
         return {"variant": variant, "mutant": mutant, "verdict": verdict, "failed": {"properties": props or set()} if props else {},
-                "other": [] if props is not None else ["no Properties rows"], "checks": {}, "seconds": seconds}
+                "other": [] if props is not None else ["no Properties rows"], "errors": errors, "checks": {}, "seconds": seconds}
     rows, others, checks = parse_report(p.stdout)
     failed = {name: ids for name, (v, ids) in rows.items() if v == "FAILED"}
     not_proven = [name for name, (v, _) in rows.items() if v not in ("PROVEN", "FAILED")]
     not_proven += [" ".join(o) for o in others if o[-1] != "PROVEN"]
     return {"variant": variant, "mutant": mutant, "verdict": verdict, "failed": failed, "other": not_proven,
+            "errors": errors,
             "checks": {name: c for name, c in checks.items() if name in failed}, "seconds": seconds}
 
 
@@ -849,6 +866,8 @@ def read_expected(path, suite):
             if not suite.runs(variant, mutant):
                 raise ScriptError("%s:%d: %s does not run on %s: %r" % (path, n, mutant, variant, line))
             ids = set() if obligations == "-" else {o.strip() for o in obligations.split(";")}
+            if verdict == "ERROR" and not ids:
+                raise ScriptError("%s:%d: an ERROR row names its sidecar error codes: %r" % (path, n, line))
             out[(variant, mutant)] = (verdict, None if action == "-" else action, ids)
     return out
 
@@ -863,6 +882,8 @@ def check(result, expected):
         want = {action: ids}
         if result["failed"] != want:
             problems.append("FAILED rows %s, expected %s" % (fmt(result["failed"]), fmt(want)))
+    if verdict == "ERROR" and result["errors"] != ids:
+        problems.append("sidecar errors {%s}, expected {%s}" % (", ".join(sorted(result["errors"])), ", ".join(sorted(ids))))
     # An expected INCOMPLETE (a client mutant the tool does not translate, by design) has no Properties rows.
     if result["other"] and verdict != "INCOMPLETE":
         problems.append("rows that are neither PROVEN nor FAILED: %s" % ", ".join(result["other"]))
@@ -925,7 +946,8 @@ def main():
     for r in results:
         problems = check(r, expected[(r["variant"], r["mutant"])])
         bad += bool(problems)
-        print("%-10s %-9s %-8s %5.1fs %s%s" % (r["variant"], r["mutant"], r["verdict"], r["seconds"], fmt(r["failed"], r["checks"]),
+        findings = "error {%s}" % ", ".join(sorted(r["errors"])) if r["errors"] else fmt(r["failed"], r["checks"])
+        print("%-10s %-9s %-8s %5.1fs %s%s" % (r["variant"], r["mutant"], r["verdict"], r["seconds"], findings,
                                               "" if not problems else "   MISMATCH: " + "; ".join(problems)))
     print("%d run(s), %d mismatch(es), %.1f s wall clock; reports and Viper files in %s" % (len(results), bad, time.time() - start, args.out))
     return 1 if bad else 0

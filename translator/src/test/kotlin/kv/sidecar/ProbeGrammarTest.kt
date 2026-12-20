@@ -119,6 +119,9 @@ class ProbeGrammarTest {
         |}
         |operation op = fun C.op {
         |$op
+        |  key k = param key
+        |    source none "s"
+        |  reviewed "k" sha256 "${sha16("operation op = fun C.op key k = param key source none \"s\"")}"
         |}
         |$extra
         |hole MI_INV ${"\"\"\""}true${"\"\"\""}
@@ -176,7 +179,7 @@ class ProbeGrammarTest {
     @Test
     fun `Spec to review under review intent lists every intent clause`() {
         val s = parse(intent("  ensures E: true\n  ends_only_if A: true", "invariant I: true\nlemma L: true\nprobe p(a: Int) {\n  assert true\n}"))
-        assertEquals("intent clauses (review intent): ensures E of op, ends_only_if A of op, invariant I, lemma L, probe p", kv.verify.specToReview(s, null).substringBefore(";"))
+        assertEquals("intent clauses (review intent): ensures E of op, ends_only_if A of op, key of op, invariant I, lemma L, probe p", kv.verify.specToReview(s, null).substringBefore(";"))
         assertEquals("ends_only_if op A", kv.verify.specToReview(parse(intent("  ensures E: true\n  ends_only_if A: true").replace("review intent\n", "")), null))
     }
 
@@ -184,7 +187,7 @@ class ProbeGrammarTest {
     fun `two probes with one name, or two unnamed probes, are an error`() {
         val probes = "probe p(a: Int) {\n  assert true\n}\nprobe p(b: Int) {\n  assert true\n}\nprobe(c: Int) {\n  assert true\n}\nprobe(d: Int) {\n  assert true\n}"
         val errors = check(intent("  ensures E: true", probes).replace("review intent\n", ""))
-        assertEquals(listOf("duplicate-decl" to (14 to 7), "duplicate-decl" to (20 to 1)), errors.map { it.code to (it.pos.line to it.pos.col) }, errors.joinToString("\n"))
+        assertEquals(listOf("duplicate-decl" to (17 to 7), "duplicate-decl" to (23 to 1)), errors.map { it.code to (it.pos.line to it.pos.col) }, errors.joinToString("\n"))
         assertTrue("a second probe p" in errors[0].message && "a second unnamed probe" in errors[1].message)
     }
 }

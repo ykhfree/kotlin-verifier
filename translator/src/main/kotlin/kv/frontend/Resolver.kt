@@ -1,10 +1,14 @@
 package kv.frontend
 
 import kv.kvir.Pos
+import kv.lower.sourceText
 import kv.model.TrustedModels
 import kv.sidecar.ClassDecl
 import kv.sidecar.EnumDecl
 import kv.sidecar.HoleDecl
+import kv.sidecar.KeyItem
+import kv.sidecar.KeySource
+import kv.sidecar.Name as SidecarName
 import kv.sidecar.FieldDecl
 import kv.sidecar.FreeItem
 import kv.sidecar.FreeSource
@@ -863,7 +867,39 @@ class SidecarResolver(
         actions[op.name.text] = found.site
         computeOf[op.name.text] = found
         bindings += Binding("action ${op.name.text}", op.pos, "${found.kind.method} call", found.site.pos)
+        op.key?.let { key(op, it, found) }
         op.free.forEach { free(op, it, found) }
+    }
+
+    /**
+     * The key clause of [op] (DESIGN-v0.md 4.2 "key"): the key argument of the action must be the value that the clause
+     * names. Without this check, code that uses a wrong key is PROVEN, because the model takes the key as given.
+     */
+    private fun key(
+        op: OperationDecl,
+        item: KeyItem,
+        found: FoundAction,
+    ) {
+        val params = found.inFunction?.symbol?.valueParameterSymbols.orEmpty()
+
+        fun param(n: SidecarName) = params.find { it.name.asString() == n.text }.also { if (it == null) err(n.pos, "unresolved", "fun ${found.site.inFunction} has no parameter '${n.text}'") }
+        val matches =
+            when (val src = item.source) {
+                is KeySource.Param -> parameterRead(found.key) == (param(src.name) ?: return)
+                is KeySource.Local -> isIterated(found.key)
+                is KeySource.Call -> {
+                    val fn = trusted[src.fn.text] ?: return // the key function did not resolve; that error is reported
+                    val want = src.args.map { param(it) ?: return }
+                    keyCallArguments(found.key, fn) == want
+                }
+            }
+        val code = origin(found.key)
+        val at = positions.of(code.source)?.let { "${it.line}:${it.col}" }
+        if (!matches) {
+            err(item.pos, "key-mismatch", "the action of ${op.name.text} uses the key `${sourceText(code)}` (${file.name}:$at), but the key clause says `${item.text}`. Correct the code, or correct the clause and let a person review it")
+            return
+        }
+        bindings += Binding("key ${op.name.text}", item.pos, sourceText(code), positions.of(code.source))
     }
 
     private fun at(c: FoundAction) = "${c.site.pos.line}:${c.site.pos.col}"

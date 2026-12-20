@@ -96,6 +96,7 @@ class SidecarResolveTest {
             s.operations.forEach { op ->
                 add("operation ${op.name.text}")
                 add("action ${op.name.text}")
+                op.key?.let { add("key ${op.name.text}") }
                 op.free.forEach { add("free ${op.name.text}.${it.names.joinToString(", ") { n -> n.text }}") }
             }
         }
@@ -198,6 +199,7 @@ class SidecarResolveTest {
     fun `reports a compute-in selector that matches two compute calls`() {
         copySpecs()
         edit("keylocallock.common.kv", "compute in KeyLocalLock.Companion", "compute in KeyLocalLock")
+        kv.rereview(File(dir, "keylocallock.common.kv")) // the note of the key clause covers the selector
         val e = assertSingleError(resolve("coroutine"), "ambiguous-selector", "keylocallock.common.kv", at("keylocallock.common.kv", "compute in KeyLocalLock", "KeyLocalLock"))
         assertTrue("2 action calls [155:9, 209:9]" in e.message, e.message)
     }
@@ -314,7 +316,8 @@ class SidecarResolveTest {
     @Test
     fun `marks an operation whose function has no compute call as unsupported, not as an error`() {
         copySpecs()
-        File(dir, "keylocallock.common.kv").appendText("\noperation stop = fun KeyLocalLock.Companion.stopMonitoring {\n}\n")
+        File(dir, "keylocallock.common.kv").appendText("\noperation stop = fun KeyLocalLock.Companion.stopMonitoring {\n  key k = local\n    source none \"t\"\n  reviewed \"t\"\n}\n")
+        kv.rereview(File(dir, "keylocallock.common.kv"))
         val outcome = resolve("coroutine")
         assertEquals(emptyList(), outcome.errors)
         val u = outcome.resolution!!.unsupported.single()

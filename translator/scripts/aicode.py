@@ -853,6 +853,9 @@ def parse_tool(code, out, err, base):
         text = rel(mechanical.stderr_text(err))
         if "kv: compilation failed" in err:
             rec["compile_failure"] = text
+        elif set(mutants.SIDECAR_ERROR.findall(text)) == {"key-mismatch"}:
+            # The names bind, but the code uses another key than the key clause says: a finding about the code.
+            rec["verdict"], rec["error"] = "key mismatch", text
         elif code == 4:
             rec["binding_failure"] = [l for l in text.splitlines() if "error[" in l] or [text]
         else:

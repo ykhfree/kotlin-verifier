@@ -164,6 +164,29 @@ class MutantScriptTest {
     }
 
     @Test
+    fun `a row that expects ERROR matches only the sidecar errors it names`() {
+        val rows = listOf("coroutine", "core", "reactor").joinToString("") { "$it  KEY  ERROR  -  key-mismatch\n" }
+        fun refused(code: String) = Response(4, "", "specs/keylocallock.common.kv:78:3: error[$code]: the action of tryLock uses another key\n")
+        val all = listOf("coroutine-KEY", "core-KEY", "reactor-KEY").associateWith { refused("key-mismatch") }
+        val (exit, out) = run("KEY", rows, all)
+        assertEquals(0, exit, out)
+        assertTrue(out.lines().any { it.startsWith("core       KEY       ERROR") && it.endsWith("error {key-mismatch}") }, out)
+        for ((variant, rel) in mapOf("core" to "core/src/main/kotlin/com/linecorp/cse/reqshield", "reactor" to "core-reactor/src/main/kotlin/com/linecorp/cse/reqshield/reactor")) {
+            val copy = File(dir, "out/roots/$variant-KEY/$rel/KeyLocalLock.kt").readText()
+            assertEquals(2, copy.split("(key, LockType.CREATE)").size, "tryLock only: $copy")
+        }
+        for ((other, message) in mapOf(refused("stale-review") to "sidecar errors {stale-review}, expected {key-mismatch}", Response(0, report("PROVEN")) to "verdict PROVEN, expected ERROR")) {
+            val (bad, badOut) = run("KEY", rows, all + ("core-KEY" to other))
+            assertEquals(1, bad, badOut)
+            assertTrue(badOut.lines().any { it.startsWith("core  ") && message in it }, badOut)
+        }
+        // A row without codes would accept every ERROR that no sidecar error explains.
+        val (noCode, noCodeOut) = run("KEY", rows.replaceFirst("key-mismatch", "-"), all)
+        assertEquals(2, noCode, noCodeOut)
+        assertTrue("an ERROR row names its sidecar error codes" in noCodeOut, noCodeOut)
+    }
+
+    @Test
     fun `a mutant that does not compile is a script error, not a verdict`() {
         val notCompiled = Response(4, "", "KeyLocalLock.kt:213:5: error: unresolved reference\nkv: compilation failed\n")
         val (exit, out) = run("SB1", sb1Rows, mapOf("coroutine-SB1" to notCompiled, "core-SB1" to sb1Failed, "reactor-SB1" to sb1Failed))

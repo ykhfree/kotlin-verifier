@@ -59,7 +59,7 @@ AI-CODE.md 10절의 결과: AI 구현 12개가 모두 README의 "once `lockTimeo
 | 1 묶기 | `module`, `source`, `state`, `class`의 필드 묶기, `use`, `free ... = local/param/this/call`, 연산 선택자 | 코드, 또는 팀의 모양 틀(AI-CODE.md 4.1의 RULES.md) | `kv scaffold` 또는 사람. 자연어에서 쓰지 않는다 | `kv resolve` | SKELETON.kv로 고정해서 주었다. 초안 3개 모두 고정 줄을 바꾸지 않았다. haiku만 `// DRAFT` 표시 주석 5줄을 지웠다 (diff, 측정) |
 | 2 신뢰 | `trusted fun`의 계약과 `reviewed` | 함수 본문 | 사람 (본문 지문) | `stale-review` | 고정 |
 | 3 어휘 | `type`, `ghost record`와 필드 종류, `witness` | 프로토콜 틀 (예: 토큰이 있는 lease lock) | 설계 agent와 사람, 프로토콜마다 한 번 | resolver | 고정. 초안이 더 필요하다고 보고한 것은 4가지다: sweep을 부르는 probe, unLock의 시계, map 크기, liveness |
-| 4 의도 | 발급 규칙, `ensures`(안전과 진행), 허용 조건, `invariant`, `lemma`, 결정된 시나리오(probe) | 자연어 명세 | LLM 초안, 사람이 결정하고 서명 | 4절 전체 | 이 문서의 대상 |
+| 4 의도 | key 절(10.21), 발급 규칙, `ensures`(안전과 진행), 허용 조건, `invariant`, `lemma`, 결정된 시나리오(probe) | 자연어 명세 | LLM 초안, 사람이 결정하고 서명 | 4절 전체 | 이 문서의 대상 |
 | 5 hole | `MI_INV` | 코드와 의도 | LLM (E3 흐름), 도구가 검사 | `kv hole check`, `kv verify` | 서명된 hole을 그대로 썼다. 결정을 맞춘 초안 3개가 모두 그 hole로 PROVEN이다 (측정) |
 
 층에 대한 관찰 (파일럿):
@@ -1205,4 +1205,17 @@ decl := ...
 3. 보고서의 `Unsigned clauses` 줄이 메모가 없는 의도 절을 모두 싣는다.
 4. `aicode.py`: 맞춤이 서명된 글을 바꾸면 그 메모가 지워진다. 그래서 그 사본은 `kv verify --draft`로 검증하고, 지운 메모를 `tool.cleared_notes`에 기록한다. `--draft`는 서명 검사만 바꾸고 증명할 프로그램은 바꾸지 않으므로, 판정은 같아야 한다. 실제 하네스 실행으로 측정하지는 않았다. hole 작업의 agent는 보고서 첫 줄에서 `DRAFT`를 본다. `TASK.md`가 그 뜻을 설명한다. 10.15의 `tool.restamped`를 대신한다.
 
-보장하지 않는 것: `module`, `source`, `state`, `use`, `operation`의 대상, `free` 줄은 어떤 메모도 덮지 않는다. 그리고 지문은 누구나 계산할 수 있다. 그래서 도구는 서명한 주체가 사람인지 확인하지 못한다. 사람의 승인은 저장소의 규칙(CODEOWNERS와 보호된 브랜치)으로 강제해야 한다.
+보장하지 않는 것: `module`, `source`, `state`, `use`, `operation`의 대상, `free` 줄은 어떤 메모도 덮지 않는다 (2026-12-20부터 key 절의 메모는 `operation`의 대상을 덮는다: 10.21). 그리고 지문은 누구나 계산할 수 있다. 그래서 도구는 서명한 주체가 사람인지 확인하지 못한다. 사람의 승인은 저장소의 규칙(CODEOWNERS와 보호된 브랜치)으로 강제해야 한다.
+
+### 10.21 key 절 (2026-12-20, 사용자 승인)
+
+문제 (리뷰에서 측정): 코드가 틀린 key를 써도 PROVEN이었다. 증명이 key를 주어진 값으로 받기 때문이다.
+
+결정 (사용자): 연산마다 key 절을 둔다. `review intent` 아래에서는 필수다. 문법과 규칙은 DESIGN-v0.md 4.2 "key 절"에 있다.
+
+1. key 절은 의도 절이다. 자연어 명세가 key를 정하기 때문이다 (예: "one entry per (cache key, lock type)").
+2. 메모의 지문은 `operation NAME = fun TARGET` (또는 `compute in TARGET`)과 key 절의 글, 출처 줄을 덮는다. 그래서 서명한 key 절을 다른 연산으로 옮기거나 연산의 대상을 바꾸면 `stale-review`다.
+3. `missing-key`는 초안(`--draft`)에서 오류가 아니다. `spec.py`가 만드는 골격과 초안에는 아직 key 절이 없다. 초안을 `review intent` 아래에 서명하기 전에 사람이 key 절을 넣는다.
+   - 제한: `review intent`가 없는 초안을 `specs/reqshield`의 변형 파일과 묶으면 `stale-review`다 (측정, `--draft`도 같다). 변형 파일에 서명된 key 함수가 있고, `review intent`가 있을 때만 그 지문이 선언 줄을 덮기 때문이다. 그래서 `spec.py` 실행 설정의 `variant`에는 key 함수가 없는 변형 파일을 쓴다.
+4. `aicode.py`는 key만 다른 구현을 "binding failure"가 아니라 "key mismatch"로 기록한다. 이름은 묶였고, 다른 것은 코드의 key이기 때문이다. key 식을 다르게 썼지만 같은 값을 내는 구현도 여기에 든다. 사람이 판정한다.
+5. 변이 `KEY`를 L1과 aspect의 변이 목록에 더했다. 기대 판정은 ERROR이고 오류 코드는 `key-mismatch`다.

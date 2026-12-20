@@ -1,5 +1,5 @@
 // Sidecar spec for req-shield KeyLocalLock (core-reactor). Format: kv-sidecar/0.
-// It differs from the coroutine variant in the module, source and state lines, and in one trusted model: the
+// It differs from the coroutine variant in the module, source, state and key function lines, and in one trusted model: the
 // bodies of tryLock and unLock run inside Mono.fromCallable (DESIGN-v0.md 8.3 "reactor 변형").
 // `source` paths are relative to the req-shield checkout (kv resolve --root).
 
@@ -8,5 +8,8 @@ source "core-reactor/src/main/kotlin/com/linecorp/cse/reqshield/reactor/KeyLocal
 source "core-reactor/src/main/kotlin/com/linecorp/cse/reqshield/reactor/KeyLock.kt"
 state seq: Counter            = tokenSequence
 use reactor.Mono.fromCallable
+
+// The map key: a person reads that it depends only on the cache key and the lock type, and that no two pairs share a key.
+trusted fun KeyLocalLock.completeKey(kotlin.String, com.linecorp.cse.reqshield.reactor.LockType) = key lockKey
 
 include "keylocallock.common.kv"

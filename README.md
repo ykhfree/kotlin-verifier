@@ -234,6 +234,7 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    - L1 토큰 프로토콜과 L3 client 프로토콜은 이름만 바꿔서는 안 된다. 상태, 토큰 형식, 성질을 그 구현에 맞게 다시 써야 한다. 참고할 sidecar는 `specs/reqshield/keylocallock.core.kv`(L1, `keylocallock.common.kv`를 include한다)와 `specs/reqshield/reqshield.core.kv`(L3)다. 문법은 `DESIGN-v0.md`(L1)와 `DESIGN-E.md`(L3)에 있다. 이 두 모양의 따라하기는 아직 없다.
    - `review intent`가 없으면 `ensures`와 `invariant`는 서명 없이도 통과한다. 이 절을 `true`로 약하게 고쳐도 PROVEN이다. 보고서의 `Unsigned clauses` 줄이 서명 없는 절을 싣는다. 예제의 sidecar도 이 경우다.
    - `review intent` 줄 자체는 서명이 덮지 않는다. 이 줄을 지우면 이 줄이 요구하는 검사가 모두 꺼진다. 그래서 이 줄이 남아 있는지 사람이 본다.
+   - 연산마다 key 절을 쓴다 (예: `key k = param user`). key 절은 코드가 맵에 써야 할 key를 정한다. `review intent` 아래에서는 필수다. 없으면 틀린 key를 쓰는 코드도 PROVEN이고, 보고서의 `Key not specified` 줄이 그 연산을 싣는다. 예제의 sidecar도 이 경우다. 문법은 `DESIGN-v0.md` 4.2 "key 절"에 있다.
    - `hole`과 `invariant`의 trigger(`{ ... }`)에는 `has(S, x)`를 쓰지 않는다. 대신 `S.m[x]`를 쓴다.
    - 참고 sidecar는 `review intent` 아래에 있다. 그래서 의도 절마다 `source` 줄과 서명(`reviewed`)이 필요하다. 서명하기 전에는 `kv resolve`, `kv lower`, `kv verify`에 `--draft`를 붙이면 서명 없는 의도 절이 오류가 아니다. 이때 `kv verify`의 PROVEN은 exit code가 0이 아니라 5다.
 6. `trusted fun`의 `reviewed` 줄에서 `sha256 "..."`을 뺀 채로 이름을 묶는다.
@@ -270,6 +271,8 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
 | `kv: Silicon is not installed` (exit 4) | Viper 경로가 틀렸다 | 1단계 2번을 확인한다. 다른 곳에 풀었으면 `VIPER_HOME`을 그 `tools` 폴더로 정한다 |
 | `error[unknown-key-class]` 또는 `error[kotlin-type]: state m needs a ConcurrentHashMap<String, ...>` | key 타입이 맞지 않는다. `opaque`는 `String` key, `opaque java.lang.reflect.Method`는 `Method` key만 받는다 | key가 `String`이면 `type X = opaque`, `Method`이면 `type X = opaque java.lang.reflect.Method`로 쓴다. 그 밖의 key 타입(예: `Long`)은 지원하지 않는다 |
 | `error[missing-fingerprint]` | `trusted fun`에 서명이 없다 | 본문을 읽고 메시지의 `sha256` 값을 `reviewed` 뒤에 붙인다 (5단계 6번) |
+| `error[missing-key]` | `review intent` 아래의 연산에 key 절이 없다 | `key k = param NAME`, `key k = call FN(ARG, ...)`, `key k = local` 중 하나를 쓴다 (5단계 5번) |
+| `error[key-mismatch]` | 코드가 맵에 쓰는 key가 key 절과 다르다 | 코드가 틀렸으면 코드를 고친다. 명세가 틀렸으면 key 절을 고치고 다시 서명한다 |
 | `error[stale-review]` | 서명 뒤에 함수나 명세 절이 바뀌었다 | 다시 읽고 메시지의 새 `sha256` 값으로 바꾼다 (4단계) |
 | 코드가 맞는데 `FAILED` | 보조 불변식(`hole MI_INV`)이 약할 수 있다 | 예제에서 `hole`을 `true`로 바꾸면 맞는 코드도 `P_once`가 FAILED다. 불변식을 보강한다. FAILED가 항상 코드 버그는 아니다 |
 | `INCOMPLETE` 또는 `UNSUPPORTED` | 도구가 번역하지 못하는 구문이 있다 | `kv lower`로 위치를 찾는다. 아래 "알려진 한계"를 본다 |
@@ -308,7 +311,8 @@ PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 �
 6. 다른 key의 action은 원자적 카운터만 공유한다. 그래서 key 하나씩 증명한다.
 7. 토큰 템플릿(`"local-" + n`)은 카운터 값이 다르면 다른 문자열을 만든다.
 8. `Error`(예: `OutOfMemoryError`)는 치명적이다. 그 뒤에 실행되는 action은 없다.
-9. 신뢰 모델은 JDK 21과 모델 출처에 적힌 라이브러리 버전의 동작이다. 프로그램을 실행하는 버전과 같은지는 확인하지 않는다.
+9. key 함수(`trusted fun ... = key`)의 결과는 인자에만 달려 있고, 명세가 원할 때만 두 입력이 같은 key를 갖는다. 사람이 본문을 읽고 확인했다.
+10. 신뢰 모델은 JDK 21과 모델 출처에 적힌 라이브러리 버전의 동작이다. 프로그램을 실행하는 버전과 같은지는 확인하지 않는다.
 
 상태 필드가 `private`이면 도구는 모듈 파일만 감사한다. `internal`이면 같은 소스 세트(`src/main` 등)의 모든 파일을 감사해야 한다. `source`에서 빠진 `.kt` 파일이나 `.java` 파일이 있으면 판정은 INCOMPLETE다. 보고서의 `Audited files` 줄이 감사한 파일과 도구가 찾아본 폴더를 싣는다.
 
@@ -316,7 +320,7 @@ PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 �
 
 서명(`reviewed "<메모>" sha256 "<지문>"`)은 글이 검토 뒤에 바뀌었는지만 알려 준다. 누가 서명했는지는 확인하지 못한다. 지문은 누구나 계산할 수 있다. AI agent도 마찬가지다.
 
-서명이 덮는 글은 의도 절(발급 규칙, `ensures`, 허용 절, `invariant`, `lemma`, probe 등), 어휘(`type`, `class` 등), `scope`, `exclude`, `trusted` 선언이다. 이름을 묶는 줄(`module`, `source`, `state`, `use`, `operation`의 대상 함수, `free`)은 덮지 않는다. 이 줄을 고치면 다른 필드나 함수를 증명할 수 있지만 `stale-review`는 나지 않는다. 사람이 diff로 확인해야 한다.
+서명이 덮는 글은 의도 절(key 절, 발급 규칙, `ensures`, 허용 절, `invariant`, `lemma`, probe 등), 어휘(`type`, `class` 등), `scope`, `exclude`, `trusted` 선언이다. 이름을 묶는 줄(`module`, `source`, `state`, `use`, `operation`의 대상 함수, `free`)은 덮지 않는다. 이 줄을 고치면 다른 필드나 함수를 증명할 수 있지만 `stale-review`는 나지 않는다. 사람이 diff로 확인해야 한다. 예외가 하나 있다. 서명한 key 절은 그 `operation`의 대상 함수도 덮는다.
 
 1. 서명된 글을 고치면 `stale-review` 오류가 난다.
 2. `kv spec restamp`는 그 글의 메모를 지운다. 이전 검토자는 새 글을 읽지 않았기 때문이다. `review intent`가 있으면 그 절은 `unreviewed` 오류가 된다. `review intent`가 없으면 발급 규칙과 허용 절만 오류다. 나머지 절은 통과하고, 보고서의 `Unsigned clauses` 줄에 나온다.
@@ -384,6 +388,7 @@ anchor는 `jira:10042#description/23025083`처럼 생겼다. 뒤의 8자리는 �
   - `object`에 둔 캐시. 도구는 `object`를 토큰 프로토콜로만 증명한다. 캐시는 클래스로 둔다
   - `computeIfAbsent(k) { Session(it) }`처럼 람다에서 생성자를 바로 부르는 코드. 생성은 `trusted fun`으로 적을 함수에 둔다
   - 생성 함수가 `Session(k).also { ... }`처럼 생성자 호출이 아닌 식을 반환하는 코드
+  - 여러 값으로 만든 `String` key를 쓰면서 생성 함수에 그 key가 아닌 값을 넘기는 코드 (예: `computeIfAbsent(keyOf(user, kind)) { create(user) }`). 판정이 INCOMPLETE다. 생성 함수에 그 key를 넘긴다
   - 생성자로 주입받은 함수나 인터페이스(loader)로 값을 만드는 코드
 - L1 토큰 프로토콜의 토큰은 카운터로 만든 문자열만 된다(예: `"local-" + n`). `UUID` 토큰은 지원하지 않는다.
 - 위의 세 가지 모양만 다룬다. Reactor(`Mono` 사슬)로 쓴 client 프로토콜은 아직 읽지 못한다.

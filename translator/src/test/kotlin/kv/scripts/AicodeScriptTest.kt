@@ -58,7 +58,8 @@ class AicodeScriptTest {
      * (exit 0, or 5 with --draft, as kv does) if the hole holds the text MARK-PROVEN or the root's KeyLocalLock.kt still checks the token. In mode
      * "binding" it fails to bind (exit 4) until the sidecar says `local currentTime`, and then proves. In the modes
      * "unanswered" and "unsupported" it prints an INCOMPLETE report (exit 3), only the second with an unsupported
-     * construct. Every call is logged to kv.log.
+     * construct. In the modes "key" and "key-and-name" it refuses the key of tryLock (exit 4), and in the second also a
+     * name. Every call is logged to kv.log.
      */
     private fun fakeKv(mode: String): File {
         val install = File(dir, "kvinstall")
@@ -84,6 +85,12 @@ class AicodeScriptTest {
                 |common = open(os.path.join(os.path.dirname(sys.argv[-1]), "keylocallock.common.kv")).read()
                 |if "$mode" == "binding" and "= local currentTime" not in common:
                 |    sys.stderr.write(os.path.dirname(sys.argv[-1]) + "/keylocallock.common.kv:56:27: error[unresolved]: no local 'now' is visible at the compute call at 155:9\n")
+                |    sys.exit(4)
+                |if "$mode" in ("key", "key-and-name"):
+                |    where = os.path.dirname(sys.argv[-1]) + "/keylocallock.common.kv"
+                |    sys.stderr.write(where + ":77:3: error[key-mismatch]: the action of tryLock uses the key `key` (KeyLocalLock.kt:155:30)\n")
+                |    if "$mode" == "key-and-name":
+                |        sys.stderr.write(where + ":79:27: error[unresolved]: no local 'now' is visible at the compute call at 155:9\n")
                 |    sys.exit(4)
                 |if "$mode" in ("unanswered", "unsupported"):
                 |    sys.stdout.write(open(os.path.join(d, "$mode.report")).read())
@@ -332,6 +339,19 @@ class AicodeScriptTest {
             assertEquals(0, code, out)
             assertEquals("\"$expected\"", field(mode, "final_verdict"))
         }
+    }
+
+    @Test
+    fun `a wrong key is a finding about the code, and a binding failure only if a name does not bind either`() {
+        for ((mode, expected) in mapOf("key" to "key mismatch", "key-and-name" to "binding failure")) {
+            env(fakeKv(mode))
+            collected(mode, original)
+            val (code, out) = aicode("tool", mode)
+            assertEquals(0, code, out)
+            assertEquals("\"$expected\"", field(mode, "final_verdict"))
+        }
+        assertTrue("uses the key `key`" in field("key", "tool", "error"))
+        assertEquals("null", field("key", "tool", "binding_failure"))
     }
 
     @Test

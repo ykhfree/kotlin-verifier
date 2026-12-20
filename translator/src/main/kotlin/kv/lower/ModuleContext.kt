@@ -151,8 +151,10 @@ internal class ModuleContext(
             if (at < 0) null else Template(t.name.text, text.substring(0, at), text.substring(at + "\${Long}".length))
         }
     val uses = sidecar.uses.map { it.model.text }.toSet()
+
+    /** The trusted functions with a contract. A key function has none: its call is the key's value, not a step of the action. */
     val trusted: Map<FirNamedFunctionSymbol, TrustedDecl> =
-        sidecar.trusted.mapNotNull { t -> resolver.trusted[t.shortName]?.let { it to t } }.toMap()
+        sidecar.trusted.filter { !it.key }.mapNotNull { t -> resolver.trusted[t.shortName]?.let { it to t } }.toMap()
     val ghost =
         sidecar.ghosts.firstOrNull()?.let { g -> GhostSchema(g.name.text, g.fields.associateTo(linkedMapOf()) { it.name.text to it.kind }) }
 

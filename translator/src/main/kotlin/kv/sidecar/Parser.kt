@@ -47,7 +47,7 @@ fun parseCells(
 private val TRUSTED_CLAUSES = setOf("returns", "ghost", "ensures", "effects", "reviewed", "throws", "creates", "consumes")
 
 /** A source line in a place where none may be. */
-private const val MISPLACED_SOURCE = "a source line must follow an issue rule, an ensures, an allowance clause, an invariant, a lemma, a probe, an assume or a set-once (DESIGN-C.md 5.2)"
+private const val MISPLACED_SOURCE = "a source line must follow a key clause, an issue rule, an ensures, an allowance clause, an invariant, a lemma, a probe, an assume or a set-once (DESIGN-C.md 5.2)"
 
 /** The start of a line that ends an expression above it: `source "`, `source none` or `reviewed "`. */
 private val TRAILER_LINE = Regex("""^(source[ \t]+("|none(?!\w))|reviewed[ \t]+")""")
@@ -524,7 +524,15 @@ private class SidecarParser(
                 expect(")")
             }
         }
-        val clock = !value && accept("=").also { if (it) keyword("clock") }
+        // `= clock` is a clock function, `= key [NAME]` a key function; NAME is on the same line, because the next word
+        // on a new line starts a clause or a declaration.
+        val role = if (!value && accept("=")) name("'clock' or 'key'").also { if (it.text != "clock" && it.text != "key") fail(i - it.text.length, "expected 'clock' or 'key', found '${it.text}'") }.text else null
+        val clock = role == "clock"
+        var alias: Name? = null
+        if (role == "key") {
+            skipInlineWs()
+            if (!eof() && isNameStart(text[i]) && peekWord() !in TRUSTED_CLAUSES) alias = name()
+        }
         val returns = mutableListOf<Typed>()
         val ghosts = mutableListOf<Typed>()
         val ensures = mutableListOf<Vexpr>()
@@ -549,7 +557,7 @@ private class SidecarParser(
                 i = clauseStart
                 break
             }
-            if (clock && word != "reviewed") fail(clauseStart, "a clock function takes only 'reviewed'")
+            if (role != null && word != "reviewed") fail(clauseStart, "a $role function takes only 'reviewed'")
             when (word) {
                 "returns", "ghost" -> {
                     val n = name("a result name")
@@ -616,6 +624,7 @@ private class SidecarParser(
             fn, params, clock, returns, ghosts, ensures, effectsNone, reviewed, pos, fresh, throws, sha, reviewPos,
             named.takeIf { it.any { p -> p != null } } ?: emptyList(), kind, creates, consumes, throwKinds,
             contract = text.substring(start, i).let { if (reviewSpan.isEmpty()) it else it.removeRange(reviewSpan.first - start, reviewSpan.last + 1 - start) },
+            key = role == "key", alias = alias,
         )
     }
 
@@ -738,6 +747,14 @@ private class SidecarParser(
                     items += FreeItem(names, source, itemPos, type)
                 }
                 "result" -> items += ResultItem(name("a result name"), itemPos)
+                "key" -> {
+                    keyword("k")
+                    expect("=")
+                    val source = keySource()
+                    val clause = text.substring(start, i)
+                    val from = if (selector is Selector.Fun) "fun" else "compute in"
+                    items += KeyItem(source, itemPos, unit = "operation ${n.text} = $from ${selector.target.text}\n$clause", sources = sources())
+                }
                 "issue" -> {
                     val result = name("the result name")
                     expect("{")
@@ -777,11 +794,12 @@ private class SidecarParser(
                     val (note, sha, at) = review(start)
                     val reviewed =
                         when (val last = items.lastOrNull()) {
+                            is KeyItem -> if (last.reviewed == null) last.copy(reviewed = note, sha256 = sha, reviewPos = at) else fail(start, "the key clause is already reviewed")
                             is IssueItem -> if (last.reviewed == null) last.copy(reviewed = note, sha256 = sha, reviewPos = at) else fail(start, "the issue rule is already reviewed")
                             is AllowanceItem -> if (last.reviewed == null) last.copy(reviewed = note, sha256 = sha, reviewPos = at) else fail(start, "${last.id.text} is already reviewed")
                             is EnsuresItem -> if (last.reviewed == null) last.copy(reviewed = note, sha256 = sha, reviewPos = at) else fail(start, "${last.id.text} is already reviewed")
                             is GuardItem -> if (last.reviewed == null) last.copy(reviewed = note, sha256 = sha, reviewPos = at) else fail(start, "${last.id.text} is already reviewed")
-                            else -> fail(start, "'reviewed' must follow an issue rule, an ensures, a guard or an allowance clause")
+                            else -> fail(start, "'reviewed' must follow a key clause, an issue rule, an ensures, a guard or an allowance clause")
                         }
                     items[items.lastIndex] = reviewed
                 }
@@ -795,6 +813,26 @@ private class SidecarParser(
             }
         }
         return OperationDecl(n, selector, items, pos)
+    }
+
+    /** `param NAME`, `local` or `call FN(ARG {, ARG})` of a key clause. */
+    private fun keySource(): KeySource {
+        val word = name("'param', 'local' or 'call'")
+        return when (word.text) {
+            "param" -> KeySource.Param(name("a Kotlin parameter name"))
+            "local" -> KeySource.Local
+            "call" -> {
+                val fn = name("a key function name")
+                expect("(")
+                val args = mutableListOf<Name>()
+                do {
+                    args += name("a Kotlin parameter name")
+                } while (accept(","))
+                expect(")")
+                KeySource.Call(fn, args)
+            }
+            else -> fail(i - word.text.length, "expected 'param', 'local' or 'call', found '${word.text}'")
+        }
     }
 
     private fun probe(

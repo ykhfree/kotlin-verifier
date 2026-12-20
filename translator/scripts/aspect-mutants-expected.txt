@@ -16,6 +16,9 @@
 #   FAILED ranks first.
 # - M6: the stray remove is in a different around function per module, so the action column differs.
 #
+# 2026-12-20: KEY changes the key of an action. The proof takes the key as given, so only the key clause of the sidecar
+# finds it: the resolver refuses the module (ERROR), and the obligations column holds the code of the sidecar error.
+#
 # module       mutant    verdict  action                                     obligations
 core-spring  original  PROVEN   -                                          -
 core-spring  R1        PROVEN   -                                          -
@@ -27,6 +30,7 @@ core-spring  M4        FAILED   getOrCreate                                P_onc
 core-spring  M5        FAILED   getOrCreate                                MI_OWN
 core-spring  M6        FAILED   stray action aroundReqShieldCacheable#100  P_stable
 core-spring  M7        FAILED   getOrCreate                                P_once; MI_INV_1; factory_throw
+core-spring  KEY       ERROR    -                                          key-mismatch
 webflux      original  PROVEN   -                                          -
 webflux      R1        PROVEN   -                                          -
 webflux      R2        PROVEN   -                                          -
@@ -37,6 +41,7 @@ webflux      M4        FAILED   getOrCreate                                P_onc
 webflux      M5        FAILED   getOrCreate                                MI_OWN
 webflux      M6        FAILED   stray action aroundTargetCacheable#83      P_stable
 webflux      M7        FAILED   getOrCreate                                P_once; MI_INV_1; factory_throw
+webflux      KEY       ERROR    -                                          key-mismatch
 coroutine    original  PROVEN   -                                          -
 coroutine    R1        PROVEN   -                                          -
 coroutine    R2        PROVEN   -                                          -
@@ -47,3 +52,4 @@ coroutine    M4        FAILED   getOrCreate                                P_onc
 coroutine    M5        FAILED   getOrCreate                                MI_OWN
 coroutine    M6        FAILED   stray action aroundReqShieldCacheable#98   P_stable
 coroutine    M7        FAILED   getOrCreate                                P_once; MI_INV_1; factory_throw
+coroutine    KEY       ERROR    -                                          key-mismatch

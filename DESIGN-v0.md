@@ -544,7 +544,7 @@ decl        := "module" FQN
              | "state" NAME ":" ( "Map<" NAME "," NAME ">" | "Counter" ) "=" KNAME
              | "class" NAME "=" KNAME "{" { NAME ":" FTYPE "=" KNAME } "}"
              | "use" MODEL
-             | "trusted" "fun" KSIG ( "=" "clock" | { tclause } )
+             | "trusted" "fun" KSIG ( "=" "clock" | "=" "key" [ NAME ] | { tclause } )
              | "ghost" "record" NAME "(" NAME ")" "{" { NAME ":" TYPE KIND } "}"
              | "witness" NAME "." NAME
              | "operation" NAME "=" ( "fun" KNAME | "compute" "in" KNAME ) "{" { opitem } "}"
@@ -553,7 +553,8 @@ decl        := "module" FQN
              | "hole" "MI_INV" TRIPLE_STRING                    // inductive conjuncts, LLM-written
              | "probe" "(" PARAMS ")" [ "requires" VEXPR ] "{" { NAME ":=" NAME "(" ARGS ")" | "assert" VEXPR } "}"
 tclause     := "returns" NAME ":" TYPE | "ghost" NAME ":" TYPE | "ensures" VEXPR | "effects" "none" | "reviewed" STRING
-opitem      := "free" NAME [ ":" NAME ] { "," NAME } "=" ( "local" KNAME | "param" KNAME | "this." KNAME | "call" NAME )
+opitem      := "key" "k" "=" ( "param" KNAME | "local" | "call" NAME "(" KNAME { "," KNAME } ")" )
+             | "free" NAME [ ":" NAME ] { "," NAME } "=" ( "local" KNAME | "param" KNAME | "this." KNAME | "call" NAME )
                                                                 // ": NAME" = a `type` name (Key, Token)
              | "result" NAME
              | "issue" NAME "{" NAME "=" VEXPR { ";" NAME "=" VEXPR } "}"
@@ -578,6 +579,25 @@ BINOP       := "<==>" | "==>" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | "
 3. 짧은 Kotlin 이름(KNAME)은 모듈 객체, 바깥 클래스, 패키지 순서로 찾는다. 다른 패키지의 함수는 FQN을 쓴다.
 4. Kotlin 타입이 `String` 또는 `String?`인 자유 값은 추상 타입을 적어야 한다 (`free t: Token = param token`). 다른 타입의 자유 값에는 적을 수 없다. 이 표기는 2.13의 추론에 고정점으로 들어간다. 코드의 추론과 다르면 sidecar 오류다. 이유: 코드가 그 값을 sidecar 필드와 비교하지 않으면 추론이 타입을 정하지 못한다. "AI가 토큰 비교를 지운" 코드(SB1, SB2)가 바로 그 경우이고, 도구는 그 코드를 FAILED로 보고해야 한다.
 5. 식은 위 EXPR 문법으로만 쓴다 (`sidecar/ExprGrammar.kt`, 오류 코드 `expression`). emitter는 식의 원문을 Viper 프로그램에 그대로 넣는다. 그런데 Viper에는 가정할 때와 검사할 때 뜻이 다른 식이 있다. `[false, true]`는 `requires`에서 `false`이고 `ensures`에서 `true`다. hole이 이 식이면 모든 action이 PROVEN이 된다 (측정 2026-12-19: 토큰 비교를 지운 KeyLocalLock도 PROVEN이었다). 그래서 금지할 식을 나열하지 않고 허용할 식을 정한다. Viper 프로그램을 만드는 명령(`kv emit`, `kv verify`, `kv spec check`)과 `kv resolve`, `kv lower`가 모든 식을 검사한다. `kv hole check`는 hole을 검사한다. 식은 도구가 만드는 매크로 이름(`HIST`, `GHOST_PERMS` 등)을 쓸 수 없다. hole과 `invariant` 안의 `old`는 이 문법이 아니라 Silicon이 거부한다 (ERROR: 사전조건에 `old`를 쓸 수 없다). client 모듈의 식은 client emitter가 따로 파싱한다 (DESIGN-E 6.2).
+
+#### key 절 (2026-12-20, 사용자 승인)
+
+증명은 action의 key를 주어진 값으로 받는다 (2.12의 `ActionKey`). 그래서 코드가 다른 key를 써도 Viper 프로그램은 같고, 판정은 PROVEN이다. key 절은 코드가 써야 할 key를 명세에 적는다. frontend가 코드의 key 인자와 비교한다. Viper 프로그램은 바뀌지 않는다.
+
+| 절 | 코드의 key 인자 | 예 |
+|---|---|---|
+| `key k = param NAME` | 연산 함수의 파라미터 `NAME` | `computeIfAbsent(user) { ... }` |
+| `key k = call FN(ARG, ...)` | key 함수 `FN`을 연산 함수의 파라미터 `ARG, ...`로 부른 값 | `compute(lockKeyOf(key, lockType)) { ... }` |
+| `key k = local` | 람다 파라미터나 `for` 루프 변수, 또는 그 구조 분해 | `lockMap.keys.forEach { key -> lockMap.compute(key) { ... } }` |
+
+규칙:
+1. 비교는 이름이 아니라 심볼로 한다. 지역 `val`은 초기화식까지 따라간다. `var`는 따라가지 않는다.
+2. 다르면 `key-mismatch` 오류다. `kv verify`의 종료 코드는 4이고, 증명은 돌지 않는다.
+3. key 함수는 `trusted fun FN(TYPE, ...) = key [NAME]`으로 선언한다. `NAME`을 쓰면 `call`이 그 이름으로 부른다. 그래서 함수 이름이 다른 변형들이 공통 파일의 key 절 하나를 함께 쓴다.
+4. key 함수에는 사람의 서명이 필요하다. 사람은 두 가지를 읽는다. (a) 결과가 인자에만 달려 있다. (b) 두 입력이 같은 key를 갖는 것은 명세가 entry 하나를 원할 때뿐이다. 지문은 Kotlin 함수의 선언과 본문을 덮는다. sidecar의 `= key [NAME]` 줄은 `review intent` 아래에서만 덮는다. 본문이 쓰는 상수나 다른 함수, 하위 클래스의 override는 덮지 않는다.
+5. `compute in`으로 고른 연산에는 함수 파라미터가 없으므로 `local`만 쓸 수 있다. `local`은 코드가 어떤 key들을 도는지 확인하지 않는다.
+6. key 절은 의도 절이다 (DESIGN-C.md 2.1의 4층). `review intent` 아래에서는 연산마다 필수이고 (`missing-key`), 출처와 서명이 필요하다. 지문은 연산 이름과 대상도 덮는다. `review intent`가 없거나 `--draft`이면 생략할 수 있다. 생략하면 보고서가 `Key not specified` 줄에 그 연산을 싣는다.
+7. client 모듈(DESIGN-E)에는 key 절이 없다.
 
 ### 4.3 신뢰 모델 표 (도구 내장 항목)
 
@@ -778,7 +798,7 @@ probe(k: Key, now: Int, timeout: Int) requires timeout > 0 {
 
 ### 4.5 core 변형과의 차이
 
-core sidecar는 위 파일과 4줄만 다르다. 나머지 선언(타입, `class`, `use`, 신뢰 함수, ghost, 연산, 성질, hole, probe)은 그대로 맞는다.
+core sidecar는 위 파일과 4줄만 다르다 (2026-12-20부터는 key 함수 선언도 다르다: 4.2 "key 절"). 나머지 선언(타입, `class`, `use`, 신뢰 함수, ghost, 연산, 성질, hole, probe)은 그대로 맞는다.
 근거: 짧은 이름 `KeyLocalLock.LockInfo`, `KeyLocalLock.tryLock`, `KeyLocalLock.Companion`, `local now`, `param token`, `this.lockTimeoutMillis`가 두 변형에 모두 있다.
 sweep 선택자 `compute in KeyLocalLock.Companion`은 coroutine에서는 `ensureMonitorStarted`의 compute를, core에서는 `startMonitoring`의 compute를 찾는다.
 
@@ -1165,8 +1185,9 @@ L3 연결 자리 (v0에서는 구현하지 않음):
 8. `init`의 ghost 기록 할당은 `inhale`이다.
 9. action 안에서는 예외가 나지 않는다. 도구는 "던지지 않음" 연산만 허용해서 이것을 확인한다. `Error`는 치명적이라고 가정한다.
 10. `Semaphore`와 `AtomicBoolean` 객체는 소유한 `LockInfo`에만 속한다. 도구가 평탄화 조건으로 확인한다.
+11. key 함수의 결과는 인자에만 달려 있고, 두 입력이 같은 key를 갖는 것은 명세가 원할 때뿐이다. 사람이 본문을 읽고 확인했다 (4.2 "key 절"). `key k = local`인 연산이 어떤 key들을 도는지는 확인하지 않는다.
 
-보고서의 위치 (2026-12-19): 1, 2는 `Keys`, 3은 `Free values`, 4는 `Long unbounded`, 5는 `Token template`, 6은 `Trusted project functions`, 7은 `Trusted models`, 8은 `Init`, 9는 `Errors` 줄이다. 10은 도구가 확인하므로 싣지 않는다. 신뢰 모델의 버전 가정은 `Versions`, 도구 버전은 `Tools` 줄이다.
+보고서의 위치 (2026-12-19): 1, 2는 `Keys`, 3은 `Free values`, 4는 `Long unbounded`, 5는 `Token template`, 6은 `Trusted project functions`, 7은 `Trusted models`, 8은 `Init`, 9는 `Errors` 줄이다. 10은 도구가 확인하므로 싣지 않는다. 11은 `Key function`과 `Key of` 줄이다 (2026-12-20). 신뢰 모델의 버전 가정은 `Versions`, 도구 버전은 `Tools` 줄이다.
 
 ## 부록 C. 근거
 

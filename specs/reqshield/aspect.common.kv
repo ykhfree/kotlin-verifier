@@ -1,7 +1,7 @@
 // Declarations the three req-shield Spring aspect modules share (DESIGN-B.md 6.1 and 6.2). Format: kv-sidecar/0 with
 // the B additions (DESIGN-B.md 5.1). Expressions are Viper text over DESIGN-v0.md 4.6 and DESIGN-B.md 5.1.
-// The module files aspect.core-spring.kv, aspect.webflux.kv and aspect.coroutine.kv add module, source and the
-// trusted fun, whose body differs per module.
+// The module files aspect.core-spring.kv, aspect.webflux.kv and aspect.coroutine.kv add module, source, the factory and
+// the key function, whose bodies differ per module.
 // On 2026-10-28 the user approved the move under `review intent` (DESIGN-C.md 10.14): every intent clause, the set-once
 // included, has a source line and a note, the vocabulary is signed, and the trusted fingerprints of the module files
 // cover the contract too. Quoted sources are blocks of `kv spec snapshot` (specdraft/reqshield-core/snapshot). There is
@@ -35,6 +35,8 @@ use kotlin.collections.getOrPut
 
 // ---- Operations: exactly one atomic action each ----
 operation getOrCreate = fun ReqShieldAspect.getOrCreateReqShield {
+  key k = call getTargetMethod(joinPoint)
+    source "CLAUDE.md#key-components/5" quote "One `ReqShield` instance per annotated method" sha256 "c90f752489aa4e54"
   free thrown = call createReqShield    // named, so the probe can fix it
   result res
   ensures P_same: !exc ==> res != null && has(S, k) && S.m[k] == res

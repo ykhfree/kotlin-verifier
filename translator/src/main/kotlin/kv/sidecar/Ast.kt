@@ -185,6 +185,9 @@ enum class TrustedKind(
  * `trusted fun KSIG`: [fn] is the Kotlin name, [params] the parameter types as written. [fresh] is the class of
  * `returns fresh NAME` and [throws] the `throws` clause (DESIGN-B.md 3.2). [sha256] is the fingerprint the `reviewed`
  * note records (B6): of the Kotlin declaration from `fun` to its end. [reviewPos] is the `reviewed` keyword.
+ *
+ * `trusted fun KSIG = key [NAME]` (DESIGN-v0.md 4.2 "key"): [key] marks a function that computes a map key from its
+ * arguments, and [alias] is the NAME a [KeySource.Call] uses instead of the function's own name.
  */
 data class TrustedDecl(
     val fn: Name,
@@ -216,8 +219,10 @@ data class TrustedDecl(
      * the note's fingerprint covers it with the Kotlin unit.
      */
     val contract: String,
+    val key: Boolean = false,
+    val alias: Name? = null,
 ) : Decl {
-    val shortName: String get() = fn.text.substringAfterLast('.')
+    val shortName: String get() = alias?.text ?: fn.text.substringAfterLast('.')
 
     /** The values a `free ... = call` item binds, in order: the named results, the ghost values, the throw flag. */
     val callValues: List<String> get() = (returns + ghosts).map { it.name.text } + listOfNotNull("throw flag".takeIf { throws })
@@ -331,7 +336,7 @@ data class SourceNone(
 ) : SourceLine
 
 /**
- * An intent clause (DESIGN-C.md 2.1, layer 4): an issue rule, an `ensures`, an allowance clause, an `invariant`, a
+ * An intent clause (DESIGN-C.md 2.1, layer 4): a key clause, an issue rule, an `ensures`, an allowance clause, an `invariant`, a
  * `lemma`, a probe or a `set-once` (DESIGN-C.md 10.14). [reviewed] is its note, [sha256] the fingerprint the note records, [reviewPos] the `reviewed`
  * keyword, [unit] the clause text from its keyword through the end of its expression or body, and [sources] its
  * source lines.
@@ -351,11 +356,51 @@ sealed interface IntentClause {
     val reviewedText: String get() = (listOf(unit) + sources.map { it.text }).joinToString("\n")
 }
 
-/** An intent clause inside an operation: an issue rule, an `ensures` or an allowance clause. */
+/** An intent clause inside an operation: a key clause, an issue rule, an `ensures`, a guard or an allowance clause. */
 sealed interface ReviewedItem :
     OpItem,
     IntentClause {
     override val pos: SPos
+}
+
+/** Where the code must take the key of an action from (DESIGN-v0.md 4.2 "key"). */
+sealed interface KeySource {
+    /** `param NAME`: a parameter of the operation's function. */
+    data class Param(
+        val name: Name,
+    ) : KeySource
+
+    /** `local`: a lambda parameter or the variable of a `for` loop. */
+    data object Local : KeySource
+
+    /** `call FN(ARG, ...)`: a `trusted fun ... = key`, called with parameters of the operation's function. */
+    data class Call(
+        val fn: Name,
+        val args: List<Name>,
+    ) : KeySource
+}
+
+/**
+ * `key k = SOURCE` (DESIGN-v0.md 4.2 "key"): the key that the action of the operation must use. [unit] starts with the
+ * operation's name and selector, so a signed line that moves to another operation is stale.
+ */
+data class KeyItem(
+    val source: KeySource,
+    override val pos: SPos,
+    override val reviewed: String? = null,
+    override val sha256: String? = null,
+    override val reviewPos: SPos? = null,
+    override val unit: String = "",
+    override val sources: List<SourceLine> = emptyList(),
+) : ReviewedItem {
+    /** The source as the sidecar writes it. */
+    val text: String
+        get() =
+            when (source) {
+                is KeySource.Param -> "param ${source.name.text}"
+                is KeySource.Local -> "local"
+                is KeySource.Call -> "call ${source.fn.text}(${source.args.joinToString { it.text }})"
+            }
 }
 
 data class IssueItem(
@@ -413,6 +458,7 @@ data class OperationDecl(
 ) : Decl {
     val free: List<FreeItem> get() = items.filterIsInstance<FreeItem>()
     val result: ResultItem? get() = items.filterIsInstance<ResultItem>().firstOrNull()
+    val key: KeyItem? get() = items.filterIsInstance<KeyItem>().firstOrNull()
 }
 
 enum class PropertyKind { INVARIANT, LEMMA }
@@ -737,7 +783,7 @@ private fun vocabularyItem(d: Decl): VocabularyItem? {
 }
 
 /**
- * Every intent clause of [this] in file order, with the name messages give it: `the issue rule of tryLock`,
+ * Every intent clause of [this] in file order, with the name messages give it: `key of tryLock`, `the issue rule of tryLock`,
  * `ensures progress_live of tryLock`, `ends_only_if P3a of sweep`, `invariant P2`, `lemma P3c`, `the probe`,
  * `probe NAME`, `assume ID` or `set-once ID`. The `when` has no else branch, so a new kind of declaration must be
  * classified here.
@@ -763,6 +809,7 @@ fun describe(
     op: OperationDecl,
 ): String =
     when (item) {
+        is KeyItem -> "key of ${op.name.text}"
         is IssueItem -> "the issue rule of ${op.name.text}"
         is AllowanceItem -> "${item.kind.keyword} ${item.id.text} of ${op.name.text}"
         is EnsuresItem -> "ensures ${item.id.text} of ${op.name.text}"

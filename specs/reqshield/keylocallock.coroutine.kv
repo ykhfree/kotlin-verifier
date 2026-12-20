@@ -7,4 +7,7 @@ source "core-kotlin-coroutine/src/main/kotlin/com/linecorp/cse/reqshield/kotlin/
 source "core-kotlin-coroutine/src/main/kotlin/com/linecorp/cse/reqshield/kotlin/coroutine/KeyLock.kt"
 state seq: Counter            = tokenSequence
 
+// The map key: a person reads that it depends only on the cache key and the lock type, and that no two pairs share a key.
+trusted fun lockKeyOf(kotlin.String, com.linecorp.cse.reqshield.kotlin.coroutine.LockType) = key lockKey
+
 include "keylocallock.common.kv"

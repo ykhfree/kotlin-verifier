@@ -1,6 +1,6 @@
 // Declarations both req-shield KeyLocalLock variants share (DESIGN-v0.md 4.4 and 4.5). Format: kv-sidecar/0.
 // Expressions are Viper text over the vocabulary in DESIGN-v0.md section 4.6.
-// The variant files keylocallock.coroutine.kv and keylocallock.core.kv add module, source and state seq.
+// Each variant file adds module, source, state seq and its key function lockKey.
 //
 // U7: an issue rule, an allowance clause and a trusted fun count only with a `reviewed` note. ykhfree reviewed the
 // issue rule, the four allowance clauses and the two trusted funs on 2026-10-23.
@@ -74,6 +74,8 @@ review vocabulary
 
 // ---- Operations: exactly one atomic action each ----
 operation tryLock = fun KeyLocalLock.tryLock {
+  key k = call lockKey(key, lockType)   // each variant file names its key function lockKey
+    source "README.md#local-lock-map-size/1" quote "keeps one entry per `(cache key, lock type)` it is currently locking" sha256 "4b545b75bf0b21e0"
   free now        = local now           // nowToEpochTime(), read before compute
   free timeout    = this.lockTimeoutMillis
   free rej, limit = call rejectsNewEntry
@@ -116,6 +118,8 @@ operation tryLock = fun KeyLocalLock.tryLock {
 }
 
 operation unLock = fun KeyLocalLock.unLock {
+  key k = call lockKey(key, lockType)
+    source "README.md#local-lock-map-size/1" quote "keeps one entry per `(cache key, lock type)` it is currently locking" sha256 "4b545b75bf0b21e0"
   free t: Token = param token
   result res
   ensures P1: res ==> old(has(S, k)) && old(S.m[k].token) == t && old(tok(t).gIssued) &&
@@ -136,6 +140,8 @@ operation unLock = fun KeyLocalLock.unLock {
 }
 
 operation sweep = compute in KeyLocalLock.Companion {
+  key k = local                         // the loop visits the keys of the map
+    source "README.md#local-lock-map-size/2" quote "cleanup monitor once `lockTimeoutMillis` has passed" sha256 "a50a09d95953837f"
   free now = local now                  // System.currentTimeMillis(), once per sweep pass
   ends_only_if P3a: now > old(tok(qt).gLease) || (old(tok(qt).gLease) > 9223372036854775807 && now > 9223372036854775807)
     source "README.md#local-lock-map-size/2" quote "cleanup monitor once `lockTimeoutMillis` has passed" sha256 "a50a09d95953837f"

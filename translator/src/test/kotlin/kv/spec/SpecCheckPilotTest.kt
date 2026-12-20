@@ -134,7 +134,8 @@ class SpecCheckPilotTest {
         val runHole = hole.find(File(pilotDir, "specs-signed/keylocallock.common.kv").readText())!!.value
         val draft = File(pilotDir.parentFile, "specdraft/e2e-2026-10-26/DRAFT-aligned.kv").readText()
         File(d, "keylocallock.common.kv").writeText(draft.replace(hole, Regex.escapeReplacement(runHole)))
-        File(specDir, "keylocallock.coroutine.kv").copyTo(File(d, "keylocallock.coroutine.kv"))
+        // The draft has no `review intent`, so it goes with the variant file of its time: today's is signed under that line.
+        pilotSidecar("specs-signed").copyTo(File(d, "keylocallock.coroutine.kv"))
         val r = check(File(d, "keylocallock.coroutine.kv"), root = true, cells = false, draft = true, name = "e2e-aligned")
         val text = r.render()
         assertEquals(emptyList(), r.failing(), text)

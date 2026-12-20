@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.fir.expressions.FirFunctionCall
 import org.jetbrains.kotlin.fir.expressions.FirFunctionConversionKind
 import org.jetbrains.kotlin.fir.expressions.FirFunctionTypeConversionExpression
 import org.jetbrains.kotlin.fir.expressions.FirPropertyAccessExpression
+import org.jetbrains.kotlin.fir.expressions.arguments
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
 import org.jetbrains.kotlin.fir.types.classId
@@ -78,6 +79,9 @@ class FoundAction(
     val scopes: List<FirFunction>,
 ) {
     val kind: MapCall get() = site.kind
+
+    /** The key argument of the call. */
+    val key: FirExpression get() = call.arguments[0]
 
     /** The map the call works on: the dispatch receiver of a member, the extension receiver of [MapCall.SET] and [MapCall.GET_OR_PUT]. */
     val receiver: FirExpression? get() = call.dispatchReceiver ?: call.extensionReceiver

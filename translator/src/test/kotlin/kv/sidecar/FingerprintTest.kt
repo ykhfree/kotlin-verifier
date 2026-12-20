@@ -130,12 +130,15 @@ class FingerprintTest {
                 // factory_throw (10.4), refusal_keeps_entry, entry_lease and entry_held (10, UC2 and UC3) and the two
                 // no_entry_created (10.4) kept their fingerprints; the 2026-10-23 notes of the issue rule, P3a and P3b
                 // were re-recorded with their new source lines (note text unchanged); the others are new.
+                // The four key clauses are from 2026-12-20 (10.21).
                 "aspect.common.kv: set-once P_stable" to "a0d3dc9284e8a9ef",
+                "aspect.common.kv: key of getOrCreate" to "9e9d1f5ba8c9ae74",
                 "aspect.common.kv: ensures P_same of getOrCreate" to "4c3eae5f584ea521",
                 "aspect.common.kv: ensures progress_ok of getOrCreate" to "32acbf2df32b41a0",
                 "aspect.common.kv: ensures factory_throw of getOrCreate" to "debfb2380fd3b4fa",
                 "aspect.common.kv: invariant P_once" to "cb1f3d7e530b3fce",
                 "aspect.common.kv: the probe" to "f3f68380847a6c16",
+                "keylocallock.common.kv: key of tryLock" to "652e62390042f0d1",
                 "keylocallock.common.kv: the issue rule of tryLock" to "96c214a31662eaee",
                 "keylocallock.common.kv: ensures P1a of tryLock" to "c76edf11a3116538",
                 "keylocallock.common.kv: ensures P1a_entry of tryLock" to "c31c25acde4a0c8e",
@@ -146,10 +149,12 @@ class FingerprintTest {
                 "keylocallock.common.kv: ensures cap_unbacked of tryLock" to "05566188e07547db",
                 "keylocallock.common.kv: ensures expired_takeover of tryLock" to "d8fa38990be32fdb",
                 "keylocallock.common.kv: ensures refusal_keeps_entry of tryLock" to "94198e9729f7b868",
+                "keylocallock.common.kv: key of unLock" to "fb3d3be275e0c627",
                 "keylocallock.common.kv: ensures P1 of unLock" to "5f05845a7165e5f1",
                 "keylocallock.common.kv: ends_only_if P3a of unLock" to "3d4d5f9434a6cee5",
                 "keylocallock.common.kv: ensures progress_owner of unLock" to "b751dc61762dbef0",
                 "keylocallock.common.kv: ensures no_entry_created of unLock" to "509d721ad1aca002",
+                "keylocallock.common.kv: key of sweep" to "478435d31093f3ba",
                 "keylocallock.common.kv: ends_only_if P3a of sweep" to "60e8b5d868e11039",
                 "keylocallock.common.kv: ensures no_entry_created of sweep" to "509d721ad1aca002",
                 "keylocallock.common.kv: invariant P2" to "e253d83565837981",

@@ -14,6 +14,9 @@
 # 2026-11-03 (DESIGN-C.md 10.19): the P3a clause now has two disjuncts, so SB6 and E4 also report progress_live. Both
 # mutants take over a live entry, so progress_live was already broken; Silicon stopped that path at P3a before.
 #
+# 2026-12-20: KEY changes the key of an action. The proof takes the key as given, so only the key clause of the sidecar
+# finds it: the resolver refuses the module (ERROR), and the obligations column holds the code of the sidecar error.
+#
 # variant   mutant    verdict  action   obligations
 coroutine   original  PROVEN   -        -
 coroutine   SB1       FAILED   unLock   ends_only_if P3a
@@ -26,6 +29,7 @@ coroutine   SB5       PROVEN   -        -
 coroutine   SB5b      PROVEN   -        -
 coroutine   R1        PROVEN   -        -
 coroutine   R2        PROVEN   -        -
+coroutine   KEY       ERROR    -        key-mismatch
 core        original  PROVEN   -        -
 core        SB1       FAILED   unLock   ends_only_if P3a
 core        SB2       FAILED   unLock   ends_only_if P3a; progress_owner
@@ -37,6 +41,7 @@ core        SB5       PROVEN   -        -
 core        SB5b      PROVEN   -        -
 core        R1        PROVEN   -        -
 core        R2        PROVEN   -        -
+core        KEY       ERROR    -        key-mismatch
 reactor     original  PROVEN   -        -
 reactor     SB1       FAILED   unLock   ends_only_if P3a
 reactor     SB2       FAILED   unLock   ends_only_if P3a; progress_owner
@@ -48,3 +53,4 @@ reactor     SB5       PROVEN   -        -
 reactor     SB5b      PROVEN   -        -
 reactor     R1        PROVEN   -        -
 reactor     R2        PROVEN   -        -
+reactor     KEY       ERROR    -        key-mismatch

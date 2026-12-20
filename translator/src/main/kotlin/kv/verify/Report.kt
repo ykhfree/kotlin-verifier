@@ -24,6 +24,7 @@ import kv.lower.bindGhosts
 import kv.sidecar.Allowance
 import kv.sidecar.AllowanceItem
 import kv.sidecar.IssueItem
+import kv.sidecar.KeySource
 import kv.sidecar.SPos
 import kv.sidecar.Sidecar
 import kv.sidecar.SidecarError
@@ -353,6 +354,7 @@ fun Report.render(): String {
     }
     line("  Trusted models: ${sidecar.uses.joinToString { it.model.text }}")
     line("  Trusted project functions: " + sidecar.trusted.joinToString { "${it.shortName} (reviewed: ${it.reviewed})" }.ifEmpty { "none" })
+    keyAssumptions(sidecar).forEach { line("  $it") }
     if (module.kind == ModuleKind.INSTANCE) {
         instanceAssumptions().forEach { line("  $it") }
         line("  Init: the map is empty and no object is created, as after the constructor's initializer")
@@ -424,6 +426,21 @@ private fun origin(
 ): String = fv.origin.kind() + if (fv.sidecarName == null && !key && fv.origin !is Reservation) ", unnamed" else ""
 
 /**
+ * What the proof takes for granted about the keys (DESIGN-v0.md 4.2 "key"): the frontend checks that the code uses the key
+ * the sidecar names, and nothing here checks what that key is.
+ */
+internal fun keyAssumptions(sidecar: Sidecar): List<String> =
+    sidecar.trusted.filter { it.key }.map {
+        "Key function ${it.shortName} (${it.fn.text}): a person read that its result depends only on its arguments, and that two inputs share a key only where the spec wants one entry; the review covers its body, not the code and constants the body refers to, nor an override in a subclass"
+    } + sidecar.operations.filter { it.key?.source is KeySource.Local }.map {
+        "Key of ${it.name.text}: a lambda parameter or a loop variable; the tool does not check which keys the code visits"
+    } + listOfNotNull(
+        sidecar.operations.filter { it.key == null }.takeIf { it.isNotEmpty() }?.let { ops ->
+            "Key not specified: ${ops.joinToString { it.name.text }} (no key clause, so code that uses a wrong key is PROVEN too)"
+        },
+    )
+
+/**
  * The assumptions an instance module adds (DESIGN-B.md 5.5 rule 2, appendix B, 9.4 questions 5, 6 and 8). Silicon
  * checks none of them.
  */
@@ -473,11 +490,11 @@ fun specToReview(
             strays.takeIf { it.isNotEmpty() && module?.kind == ModuleKind.INSTANCE }?.let { s ->
                 "default contract MI${sidecar.setOnce.joinToString("") { " and ${it.id.text}" }} for stray ${s.joinToString { it.id }}"
             },
-            // DESIGN-B.md 5.5 rule 1: the set-once declarations and the fresh and throws claims of trusted functions.
+            // DESIGN-B.md 5.5 rule 1: the set-once declarations, and the fresh, throws and key claims of trusted functions.
             // Under `review intent` the intent part already lists them (DESIGN-C.md 10.14).
             sidecar.setOnce.takeIf { it.isNotEmpty() && !sidecar.reviewIntent }?.let { d -> "set-once ${d.joinToString { "${it.id.text}: ${it.map.text}" }}" },
-            sidecar.trusted.filter { it.fresh != null || it.throws }.takeIf { it.isNotEmpty() }?.let { ts ->
-                ts.joinToString("; ") { t -> "trusted ${t.shortName}: " + listOfNotNull(t.fresh?.let { "returns fresh ${it.text}" }, "throws".takeIf { t.throws }, "effects none".takeIf { t.effectsNone }).joinToString(", ") }
+            sidecar.trusted.filter { it.fresh != null || it.throws || it.key }.takeIf { it.isNotEmpty() }?.let { ts ->
+                ts.joinToString("; ") { t -> "trusted ${t.shortName}: " + listOfNotNull("key function".takeIf { t.key }, t.fresh?.let { "returns fresh ${it.text}" }, "throws".takeIf { t.throws }, "effects none".takeIf { t.effectsNone }).joinToString(", ") }
             },
         )
     return (intent + others).filterNotNull().joinToString("; ").ifEmpty { "none" }

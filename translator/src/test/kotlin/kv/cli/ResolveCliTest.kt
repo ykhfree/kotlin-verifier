@@ -1,6 +1,7 @@
 package kv.cli
 
 import kv.ReqShield
+import kv.rereview
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -34,9 +35,10 @@ class ResolveCliTest {
         val (exit, out, err) = resolve(File(specDir, "keylocallock.coroutine.kv"))
         assertEquals(0, exit, err)
         val lines = out.lines().filter { it.isNotBlank() }
-        assertEquals(21, lines.size, out)
+        assertEquals(25, lines.size, out)
         assertTrue("action sweep -> compute call @KeyLocalLock.kt:97:37" in lines, out)
         assertTrue("free unLock.t -> param token @KeyLocalLock.kt:201:9" in lines, out)
+        assertTrue("key tryLock -> lockKeyOf(key, lockType) @KeyLocalLock.kt:149:27" in lines, out)
         assertTrue(lines.any { it.startsWith("trusted rejectsNewEntry -> fun com.linecorp.cse.reqshield.support.config.LocalLockLimit.rejectsNewEntry(kotlin.Long) (library)") }, out)
     }
 
@@ -47,6 +49,7 @@ class ResolveCliTest {
         specDir.listFiles()!!.forEach { it.copyTo(File(dir, it.name)) }
         val common = File(dir, "keylocallock.common.kv")
         common.writeText(common.readText().replace("compute in KeyLocalLock.Companion", "compute in KeyLocalLock"))
+        rereview(common) // the note of the key clause covers the selector
         val (exit, out, err) = resolve(File(dir, "keylocallock.core.kv"))
         assertEquals(1, exit)
         assertEquals("", out)

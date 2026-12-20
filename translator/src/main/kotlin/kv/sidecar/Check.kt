@@ -75,6 +75,9 @@ private class SidecarChecker(
         setOnce()
         keyClasses()
         s.trusted.forEach(::fresh)
+        s.trusted.groupBy { it.shortName }.values.filter { ts -> ts.size > 1 && ts.any { it.key } }.forEach { ts ->
+            err(ts[1].pos, "duplicate-decl", "a second trusted function named ${ts[1].shortName}; the first is at ${ts[0].pos}. Give the key function another name with '= key NAME'")
+        }
         // Decision 2 (2026-10-23): a trusted function contract counts only after a person reads the function body.
         // DESIGN-E 2.5: the trusted declarations of a client module are signed with its intent clauses, so a client
         // draft may leave them without a note.
@@ -111,6 +114,11 @@ private class SidecarChecker(
      * allowance clauses need one anyway, U7) and at least one source line; `source none "<reason>"` counts.
      */
     private fun reviewIntent() {
+        if (!draft && !s.client) {
+            s.operations.filter { it.key == null }.forEach {
+                err(it.pos, "missing-key", "operation ${it.name.text} has no key clause: under 'review intent' each operation names the key its action must use, key k = param NAME, key k = call FN(ARG, ...) or key k = local (DESIGN-v0.md 4.2)")
+            }
+        }
         for ((what, c) in s.intentClauses()) {
             if (c.reviewed == null && c !is IssueItem && c !is AllowanceItem && !draft) {
                 err(c.pos, "unreviewed", "$what needs a 'reviewed' note: under 'review intent' every intent clause counts only after a person reads it (DESIGN-C.md 10 UC4)")
@@ -358,6 +366,7 @@ private class SidecarChecker(
         results.drop(1).forEach { err(it.pos, "duplicate-decl", "operation ${op.name.text} has a second result") }
 
         op.free.forEach { item -> (item.source as? FreeSource.Call)?.let { call(item, it) } }
+        op.items.filterIsInstance<KeyItem>().forEachIndexed { n, item -> if (n == 0) key(op, item) else err(item.pos, "duplicate-decl", "operation ${op.name.text} has a second key clause") }
         // 4.2 restriction 4: the annotation names a sidecar type. Call values take their types from the trusted fun.
         op.free.forEach { item ->
             val t = item.type ?: return@forEach
@@ -432,6 +441,7 @@ private class SidecarChecker(
         when {
             candidates.isEmpty() -> err(source.name.pos, "unknown-name", "no 'trusted fun' named '${source.name.text}'")
             candidates.size > 1 -> err(source.name.pos, "ambiguous", "${candidates.size} trusted functions are named '${source.name.text}'")
+            candidates.single().key -> err(source.name.pos, "key-function", "'${source.name.text}' is a key function: it gives the key k, not a free value")
             else -> {
                 val t = candidates.single()
                 val values = t.callValues
@@ -439,6 +449,22 @@ private class SidecarChecker(
                     err(item.pos, "free-arity", "call ${t.shortName} gives ${values.size} value(s) $values; the free item names ${item.names.size}")
                 }
             }
+        }
+    }
+
+    /** A `compute in` selector names no function, so it has no parameters that a key clause can name. */
+    private fun key(
+        op: OperationDecl,
+        item: KeyItem,
+    ) {
+        if (op.selector is Selector.ComputeIn && item.source !is KeySource.Local) {
+            err(item.pos, "key-source", "operation ${op.name.text} selects its action by class, so its key clause can only be 'key k = local'")
+        }
+        val fn = (item.source as? KeySource.Call)?.fn ?: return
+        val candidates = s.trusted.filter { it.shortName == fn.text }
+        when {
+            candidates.isEmpty() -> err(fn.pos, "unknown-name", "no key function named '${fn.text}'; declare it with trusted fun NAME(TYPE, ...) = key")
+            candidates.none { it.key } -> err(fn.pos, "key-function", "trusted fun '${fn.text}' is not a key function; a key function is declared with '= key'")
         }
     }
 

@@ -41,6 +41,7 @@ fun properties(s: Sidecar): List<Property> =
             val claims =
                 listOfNotNull(
                     "clock".takeIf { t.clock },
+                    "key".takeIf { t.key },
                     t.returns.takeIf { it.isNotEmpty() }?.let { r -> "returns " + r.joinToString { "${it.name.text}: ${it.type.text}" } },
                     t.fresh?.let { "returns fresh ${it.text}" },
                     "throws".takeIf { t.throws },
