@@ -88,13 +88,16 @@ internal data class InitDeclaration(
 }
 
 /**
- * A top-level declaration of a Kotlin file: a function, property, class, object or type alias. [holdsState] is true
- * for a `var`, and for a `val` that is not `const`: it can point to a mutable object such as an AtomicLong. [reviewStart] (its first modifier keyword, else its keyword) and [end] bound the reviewed text.
+ * A top-level declaration of a Kotlin file: a function, property, class, object or type alias. [holdsState] is false
+ * for a function and a `const`, and true for all others: a `val` can point to a mutable object such as an AtomicLong,
+ * and an object or a companion has properties. [operator] is true for an operator function. [reviewStart] (its first
+ * modifier keyword, else its keyword) and [end] bound the reviewed text.
  */
 internal data class TopLevelDeclaration(
     val name: String,
     val private: Boolean,
     val holdsState: Boolean,
+    val operator: Boolean,
     val reviewStart: Int,
     val end: Int,
     val source: String,
@@ -102,6 +105,15 @@ internal data class TopLevelDeclaration(
     /** The reviewed text: from the first modifier keyword (else the declaration keyword) to the end. */
     val reviewedText: String get() = source.substring(reviewStart, end)
 }
+
+/**
+ * What the review of a generator covers next to its declaration (G1). [unit] holds the declarations whose text is part of
+ * the review, in source order. [open] holds the declarations with state that the unit names and that are not private.
+ */
+internal data class GeneratorClosure(
+    val unit: List<TopLevelDeclaration>,
+    val open: List<TopLevelDeclaration>,
+)
 
 private fun whereOf(
     file: File,
@@ -232,47 +244,62 @@ internal object ReviewedSource {
     }
 
     /**
-     * The top-level declarations of the file of [decl] that [decl] names, and transitively those that a named private
-     * one names (G1). The list holds a named non-private declaration, but the tool does not follow its names. A name is
-     * the identifier of a reference expression, so a local with the same name also counts. [decl] itself is in the
-     * list only if the visited code names it, as a recursive call does. The list is in source order.
+     * The [GeneratorClosure] of the top-level function [decl] (G1). The unit holds these top-level declarations of its file:
+     * - each private one that [decl] or the unit names;
+     * - each one, private or not, that names a private declaration with state of the unit, because it can change that state;
+     * - each private operator function, because a call such as `a + b` does not show its name.
+     *
+     * A name is the identifier of a reference, without backticks and with an import alias resolved, so a local with the
+     * same name also counts. The tool does not follow a function that is not private.
      */
-    fun closure(decl: FunDeclaration): List<TopLevelDeclaration> {
+    fun closure(decl: FunDeclaration): GeneratorClosure {
         val text = decl.source
         val tree = KotlinLightParser.buildLightTree(text, null, null)
+
+        fun LighterASTNode.name() = text.substring(startOffset, endOffset).removeSurrounding("`")
         val tops = mutableListOf<TopLevelDeclaration>()
         for (child in tree.children(tree.root)) {
             if (child.tokenType !in TOP_LEVEL) continue
             val parts = tree.children(child)
             val name = parts.firstOrNull { it.tokenType == KtTokens.IDENTIFIER } ?: continue
             val keyword = parts.firstOrNull { it.tokenType in DECLARATION_KEYWORDS } ?: continue
-            val modifiers = parts.firstOrNull { it.tokenType == KtNodeTypes.MODIFIER_LIST }?.let { tree.children(it) }.orEmpty()
-            val private = modifiers.any { it.tokenType == KtTokens.PRIVATE_KEYWORD }
-            val const = modifiers.any { it.tokenType == KtTokens.CONST_KEYWORD }
-            val holdsState = keyword.tokenType == KtTokens.VAR_KEYWORD || keyword.tokenType == KtTokens.VAL_KEYWORD && !const
-            tops += TopLevelDeclaration(text.substring(name.startOffset, name.endOffset), private, holdsState, tree.reviewStart(parts, keyword), child.endOffset, text)
+            val modifiers = parts.firstOrNull { it.tokenType == KtNodeTypes.MODIFIER_LIST }?.let { tree.children(it) }.orEmpty().map { it.tokenType }
+            val holdsState = keyword.tokenType != KtTokens.FUN_KEYWORD && KtTokens.CONST_KEYWORD !in modifiers
+            tops += TopLevelDeclaration(name.name(), KtTokens.PRIVATE_KEYWORD in modifiers, holdsState, KtTokens.OPERATOR_KEYWORD in modifiers, tree.reviewStart(parts, keyword), child.endOffset, text)
         }
-        // The offset and the name of each reference expression of the file.
+        // The offset and the name of each reference of the file, and the name that each import alias stands for.
         val refs = mutableListOf<Pair<Int, String>>()
+        val aliases = mutableMapOf<String, String>()
 
         fun collect(node: LighterASTNode) {
-            if (node.tokenType == KtNodeTypes.REFERENCE_EXPRESSION) refs += node.startOffset to text.substring(node.startOffset, node.endOffset)
+            when (node.tokenType) {
+                // An infix call holds its name in an OPERATION_REFERENCE.
+                KtNodeTypes.REFERENCE_EXPRESSION, KtNodeTypes.OPERATION_REFERENCE -> refs += node.startOffset to node.name()
+                KtNodeTypes.IMPORT_DIRECTIVE -> {
+                    val parts = tree.children(node)
+                    val alias = parts.firstOrNull { it.tokenType == KtNodeTypes.IMPORT_ALIAS }?.let { a -> tree.children(a).firstOrNull { it.tokenType == KtTokens.IDENTIFIER } }
+                    val path = parts.firstOrNull { it.tokenType == KtNodeTypes.DOT_QUALIFIED_EXPRESSION }
+                    if (alias != null && path != null) aliases[alias.name()] = tree.children(path).last().name()
+                    return
+                }
+            }
             tree.children(node).forEach(::collect)
         }
         collect(tree.root)
-        val byName = tops.groupBy { it.name }
-        val found = mutableSetOf<TopLevelDeclaration>()
 
-        fun visit(
-            start: Int,
-            end: Int,
-        ) {
-            for ((_, name) in refs.filter { it.first in start until end }) {
-                for (d in byName[name].orEmpty()) if (found.add(d) && d.private) visit(d.reviewStart, d.end)
-            }
+        val names = tops.associateWith { d -> refs.filter { it.first in d.reviewStart until d.end }.map { aliases[it.second] ?: it.second }.toSet() }
+        val unit = mutableSetOf<TopLevelDeclaration>()
+        val open = mutableSetOf<TopLevelDeclaration>()
+
+        fun add(d: TopLevelDeclaration) {
+            if (!unit.add(d)) return
+            if (d.private && d.holdsState) tops.filter { d.name in names.getValue(it) }.forEach(::add)
+            tops.filter { it.name in names.getValue(d) }.forEach { if (it.private) add(it) else if (it.holdsState) open += it }
         }
-        visit(decl.reviewStart, decl.end)
-        return found.sortedBy { it.reviewStart }
+        val generator = tops.single { it.reviewStart == decl.reviewStart }
+        add(generator)
+        tops.filter { it.private && it.operator }.forEach(::add)
+        return GeneratorClosure((unit - generator).sortedBy { it.reviewStart }, open.sortedBy { it.reviewStart })
     }
 
     private val TOP_LEVEL = setOf(KtNodeTypes.FUN, KtNodeTypes.PROPERTY, KtNodeTypes.CLASS, KtNodeTypes.OBJECT_DECLARATION, KtNodeTypes.TYPEALIAS)

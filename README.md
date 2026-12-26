@@ -277,7 +277,7 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
 | `error[key-reads]` | key 함수 본문이 `this`에서 읽는 프로퍼티가 `reads`와 다르다 | 코드가 틀렸으면 코드를 고친다. 명세가 틀렸으면 `reads`를 고치고 다시 서명한다 |
 | `error[key-part]` | key 부분이 `private` 프로퍼티가 아니거나, 생성자와 `init` 블록 밖에서 쓰인다. 또는 `this.P`나 `reads`가 선언되지 않은 key 부분을 가리킨다 | 메시지의 위치를 본다. 필드를 생성자에서만 정하게 고치거나 `key part` 선언을 더한다 |
 | `warning[key-part-empty]` | key 부분의 초기화식이 `""`이고 생성자가 다른 값을 쓴다. `""`는 모든 값의 접두사다 | 모든 객체가 같은 모양의 비지 않은 값(예: `"name:"`)을 갖게 고친다. 서명하는 사람은 값의 집합이 접두사 자유인지 본다 |
-| `error[unique-closure]` | 생성 함수(`= unique`)가 `private`이 아닌 최상위 `var`나, `const`가 아닌 `val`을 부른다. 서명 밖의 코드가 그 값이나 그 값이 가리키는 객체(예: `AtomicLong`)를 바꿀 수 있다 | 그 property를 `private`으로 바꾸거나 생성 함수가 부르지 않게 고친다 |
+| `error[unique-closure]` | 생성 함수(`= unique`)나 함께 서명한 선언이, `private`이 아니면서 상태를 가질 수 있는 최상위 선언(함수와 `const val`을 뺀 모든 선언)을 부른다. 서명 밖의 코드가 그 상태를 바꿀 수 있다. 또는 생성 함수가 클래스나 객체의 멤버다 | 그 선언을 `private`으로 바꾸거나 부르지 않게 고친다. 멤버인 생성 함수는 최상위 함수로 옮긴다 |
 | `error[stale-review]` | 서명 뒤에 함수나 명세 절이 바뀌었다 | 다시 읽고 메시지의 새 `sha256` 값으로 바꾼다 (4단계) |
 | 코드가 맞는데 `FAILED` | 보조 불변식(`hole MI_INV`)이 약할 수 있다 | 예제에서 `hole`을 `true`로 바꾸면 맞는 코드도 `P_once`가 FAILED다. 불변식을 보강한다. FAILED가 항상 코드 버그는 아니다 |
 | `INCOMPLETE` 또는 `UNSUPPORTED` | 도구가 번역하지 못하는 구문이 있다 | `kv lower`로 위치를 찾는다. 아래 "알려진 한계"를 본다 |
@@ -315,7 +315,7 @@ PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 �
 5. 로그와 거부 카운터는 모델 상태에 영향이 없다.
 6. 다른 key의 action은 원자적 카운터만 공유한다. 그래서 key 하나씩 증명한다.
 7. 토큰 템플릿(`"local-" + n`)은 카운터 값이 다르면 다른 문자열을 만든다.
-   생성 함수(`trusted fun ... = unique T`)는 매번 null이 아닌 새 문자열을 반환하고, 모델이 읽는 상태를 바꾸지 않는다. 사람이 본문과 그 본문이 부르는 `private` 최상위 선언을 읽고 확인했다.
+   생성 함수(`trusted fun ... = unique T`)는 매번 null이 아닌 새 문자열을 반환하고, 모델이 읽는 상태를 바꾸지 않는다. 사람이 본문과, 같은 파일에서 본문이 부르거나 본문의 `private` 상태를 쓰는 최상위 선언을 읽고 확인했다.
 8. `Error`(예: `OutOfMemoryError`)는 치명적이다. 그 뒤에 실행되는 action은 없다.
 9. key 함수(`trusted fun ... = key`)의 결과는 인자와 `reads`의 key 부분에만 달려 있고, 명세가 원할 때만 두 입력이 같은 key를 갖는다. 사람이 본문을 읽고 확인했다. key 부분(`key part this.P prefix-free`)의 값은 접두사 자유 집합이다. 사람이 생성자를 읽고 확인했다. 생성자를 부르는 코드는 확인하지 않는다.
 10. 신뢰 모델은 JDK 21과 모델 출처에 적힌 라이브러리 버전의 동작이다. 프로그램을 실행하는 버전과 같은지는 확인하지 않는다.
@@ -398,7 +398,7 @@ anchor는 `jira:10042#description/23025083`처럼 생겼다. 뒤의 8자리는 �
   - 여러 값으로 만든 `String` key를 쓰면서 생성 함수에 그 key가 아닌 값을 넘기는 코드 (예: `computeIfAbsent(keyOf(user, kind)) { create(user) }`). 판정이 INCOMPLETE다. 생성 함수에 그 key를 넘긴다
   - 생성자로 주입받은 함수나 인터페이스(loader)로 값을 만드는 코드
 - 모듈 상태 맵(L1과 aspect 모두)은 빈 `ConcurrentHashMap`으로 초기화해야 한다. 인자가 없거나 크기 인자(`Int`, `Float`)만 있으면 빈 맵으로 읽는다 (예: `ConcurrentHashMap(64)`, `ConcurrentHashMap(16, 0.75f, 4)`). 다른 인자를 준 초기화(예: `ConcurrentHashMap(otherMap)`)는 지원하지 않는다.
-- L1 토큰 프로토콜의 토큰은 두 가지만 된다. 첫째는 카운터로 만든 문자열이다(예: `"local-" + n`, `type Token = template "local-${Long}"`). 둘째는 사람이 서명한 생성 함수가 만든 문자열이다(`type Token = opaque`와 `trusted fun ...() = unique Token`). 생성 함수는 토큰 프로토콜 모듈(`object`나 companion)의 action 안에서만 부를 수 있다. action 밖이나 캐시 클래스에서 부르면 UNSUPPORTED다. 생성 함수의 서명은 그 선언과, 그 선언이 이름으로 부르는 같은 파일의 `private` 최상위 선언을 덮는다. `private`이 아닌 최상위 `var`나 `const`가 아닌 `val`을 부르면 `unique-closure` 오류다. 도구는 `private`이 아닌 함수나 다른 파일의 코드는 덮지 않는다. 사람이 확인한다.
+- L1 토큰 프로토콜의 토큰은 두 가지만 된다. 첫째는 카운터로 만든 문자열이다(예: `"local-" + n`, `type Token = template "local-${Long}"`). 둘째는 사람이 서명한 생성 함수가 만든 문자열이다(`type Token = opaque`와 `trusted fun ...() = unique Token`). 생성 함수는 토큰 프로토콜 모듈(`object`나 companion)의 action 안에서만 부를 수 있다. action 밖이나 캐시 클래스에서 부르면 UNSUPPORTED다. 생성 함수의 서명은 그 선언, 그 선언이 이름으로 부르는 같은 파일의 `private` 최상위 선언, 그 `private` 상태를 쓰는 같은 파일의 모든 최상위 선언을 덮는다. `private`이 아니면서 상태를 가질 수 있는 최상위 선언을 부르면 `unique-closure` 오류다. 생성 함수가 부르는 `private`이 아닌 함수의 본문과 다른 파일의 코드는 덮지 않는다. 사람이 확인한다.
 - 위의 세 가지 모양만 다룬다. Reactor(`Mono` 사슬)로 쓴 client 프로토콜은 아직 읽지 못한다.
 - L1 토큰 프로토콜의 fast path(compute 앞의 조기 반환)는 두 모양만 된다: `lockMap[k]?.let { if (c) return L }`, 그리고 `val e = lockMap[k]` 다음의 `if (e != null && c) return L`이다. 조건 c는 없어도 된다. sidecar에 `use jdk.ConcurrentHashMap.linearizableGet`이 있어야 한다. 조기 반환은 하나이고 literal을 반환한다. 읽는 필드는 하나이고, 그 필드에 쓰는 action은 각 경로에서 한 번만, entry를 유지하는 경로에서만 쓴다. 그 필드는 `@Volatile`이어야 한다. 모양이 다르면 UNSUPPORTED이고 판정은 INCOMPLETE다. 규칙은 `DESIGN-v0.md` 2.15에 있다.
 - `compute` 앞의 지역 변수에서 계산한 값을 맵 값에 저장하면, 동작이 맞아도 FAILED일 수 있다. 도구가 그 계산을 번역하지 않아서 임의 값으로 보기 때문이다. `val expiresAt = now + timeout`을 `compute` 앞에 두는 코드가 그 예다. 그런 값은 `compute` 안에서 계산한다.

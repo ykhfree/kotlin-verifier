@@ -358,7 +358,7 @@ if (cond_161_21) { ...then 블록... } else { ...else 블록... }
    - 한 타입에 생성 함수는 하나다. 두 번째는 `duplicate-generator` 오류다.
    - `opaque` 타입을 ghost 기록의 index로 쓰려면 그 타입에 생성 함수가 있어야 한다. 없으면 `ghost-index` 오류다.
    - witness 필드는 템플릿 타입이나 생성 함수가 있는 `opaque` 타입을 가진다.
-4. 서명 단위 (`Resolver`): `= unique`인 선언만 단위가 넓다. 단위는 선언과, 그 선언이 이름으로 부르는 같은 파일의 `private` 최상위 선언이다. 이것을 추이적으로 따라간다. 생성 함수는 상태를 파일의 `private` 최상위 프로퍼티에 두기 때문이다. 그 상태의 초기화식이 바뀌면 `stale-review`다. 단위가 `private`이 아닌 최상위 `var`나 `const`가 아닌 `val`을 부르면 `unique-closure` 오류다. `val`도 공개 `AtomicLong`처럼 가변 객체를 가리킬 수 있기 때문이다. 다른 역할(`clock`, `key`, 계약 절)의 단위는 그대로다.
+4. 서명 단위 (`Resolver`): `= unique`인 선언만 단위가 넓다. 생성 함수는 상태를 파일의 `private` 최상위 선언에 두기 때문이다. 단위는 생성 함수의 선언과, 같은 파일의 다음 최상위 선언이다. (a) 단위가 이름으로 부르는 `private` 선언. 이것을 추이적으로 따라간다. (b) 단위에 든 `private` 상태를 이름으로 부르는 모든 선언. `private`이 아니어도 넣는다. 예를 들어 `fun reset() { stripes.set(0) }`는 토큰을 반복하게 만들 수 있다. (c) 모든 `private operator` 함수. `a + b` 같은 호출에는 함수 이름이 보이지 않기 때문이다. 이름은 백틱을 떼고, import 별칭은 원래 이름으로 바꾸어 비교한다. 단위의 글자가 바뀌면 `stale-review`다. 단위가 `private`이 아니면서 상태를 가질 수 있는 선언을 부르면 `unique-closure` 오류다. 함수와 `const val`을 뺀 모든 선언이 상태를 가질 수 있다고 본다. `val`은 공개 `AtomicLong`처럼 가변 객체를 가리킬 수 있고, 객체와 companion에는 프로퍼티가 있기 때문이다. 생성 함수가 클래스나 객체의 멤버여도 `unique-closure`다. 멤버의 상태는 최상위 선언이 아니기 때문이다. 다른 역할(`clock`, `key`, 계약 절)의 단위는 그대로다.
    단위가 덮지 않는 것: `private`이 아닌 함수와 다른 파일의 코드, `val`이 가리키는 가변 객체.
 5. KVIR: action 안의 호출은 `Generate(v, type, fn, pos)`가 된다. action 밖의 호출은 UNSUPPORTED다. 인스턴스 모듈(DESIGN-B.md)은 ghost 기록이 없다. 그래서 인스턴스 모듈의 호출은 action 안에서도 UNSUPPORTED다.
 6. Viper:
@@ -1330,7 +1330,7 @@ L3 연결 자리 (v0에서는 구현하지 않음):
 9. action 안에서는 예외가 나지 않는다. 도구는 "던지지 않음" 연산만 허용해서 이것을 확인한다. `Error`는 치명적이라고 가정한다.
 10. `Semaphore`와 `AtomicBoolean` 객체는 소유한 `LockInfo`에만 속한다. 도구가 평탄화 조건으로 확인한다.
 11. key 함수의 결과는 인자(와 `reads`의 key 부분)에만 달려 있고, 두 입력이 같은 key를 갖는 것은 명세가 원할 때뿐이다. 사람이 본문을 읽고 확인했다 (4.2 "key 절"). key 부분의 값은 접두사 자유 집합이다. 사람이 생성자를 읽고 확인했고, 생성자를 부르는 코드는 덮지 않는다 (4.2 "key 부분"). `key k = local`인 연산이 어떤 key들을 도는지는 확인하지 않는다.
-12. 생성 함수(`= unique T`)는 매번 null이 아니고 이전 호출이 반환하지 않은 문자열을 반환하며, 모델이 읽는 상태를 바꾸지 않는다. 사람이 본문과 그 본문이 이름으로 부르는 같은 파일의 `private` 최상위 선언을 읽고 확인했다 (2.9a). 호출 지점의 `inhale !tok(t).gGen`이 이 가정이다.
+12. 생성 함수(`= unique T`)는 매번 null이 아니고 이전 호출이 반환하지 않은 문자열을 반환하며, 모델이 읽는 상태를 바꾸지 않는다. 사람이 본문과 서명 단위의 다른 선언을 읽고 확인했다 (2.9a). 호출 지점의 `inhale !tok(t).gGen`이 이 가정이다.
 13. fast path(2.15): `ConcurrentHashMap.get`은 선형화 가능하다 (T1). `@Volatile` 필드 읽기는 synchronization order의 마지막 쓰기를 보고, `long`은 찢어지지 않는다 (T2). fast path의 조기 반환이 action의 조기 반환이라는 논증(2.15 항목 8)도 Silicon이 확인하지 않는다.
 
 보고서의 위치 (2026-12-19): 1, 2는 `Keys`, 3은 `Free values`, 4는 `Long unbounded`, 5는 `Token template`, 6은 `Trusted project functions`, 7은 `Trusted models`, 8은 `Init`, 9는 `Errors` 줄이다. 10은 도구가 확인하므로 싣지 않는다. 11은 `Key function`, `Key part`, `Key of` 줄이다 (2026-12-20, key 부분은 2026-12-25). 12는 `Generator` 줄이다 (2026-12-25). 13은 `Fast path` 줄이다 (2026-12-25). 신뢰 모델의 버전 가정은 `Versions`, 도구 버전은 `Tools` 줄이다.

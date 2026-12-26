@@ -191,7 +191,7 @@ class TrustedReviewTest {
     fun `a generator that names a top-level var that is not private is unique-closure`() {
         val open = genErrors(GenFixture.lock(gen = GenFixture.file(stripes = "var stripes = AtomicLong(0)"))).single()
         assertEquals("unique-closure", open.code, open.toString())
-        assertTrue("names the top-level propert(ies) stripes, which are not private and not const" in open.message && "Gen.kt:" in open.message, open.message)
+        assertTrue("name stripes, which can hold state and is not private" in open.message && "Gen.kt:" in open.message, open.message)
         // A public val can point to a mutable object that code outside the review changes, for example stripes.set(0).
         val publicVal = genErrors(GenFixture.lock(gen = GenFixture.file(stripes = "val stripes = AtomicLong(0)"))).single()
         assertEquals("unique-closure", publicVal.code, publicVal.toString())
@@ -215,6 +215,79 @@ class TrustedReviewTest {
         assertEquals(emptyList(), genErrors(lock("private val hidden = \"\"")))
         // The review does not cover helper, so an edit of what helper names keeps it (README: known limits).
         assertEquals(emptyList(), genErrors(lock("private val hidden = \"x\"")))
+    }
+
+    /** The single error of a [GenFixture] lock with the generator file [gen], whose note covers [reviewed]. */
+    private fun genError(
+        gen: String,
+        vararg reviewed: String,
+    ) = genErrors(GenFixture.lock(gen = gen, declaration = GenFixture.trusted(reviewFingerprint(reviewed.joinToString("\n"))))).single()
+
+    @Test
+    fun `a generator that names an object or class that is not private is unique-closure`() {
+        val fn = "fun nextToken(): String = \"local-\${++Counter.n}\""
+        for (counter in listOf("object Counter { var n = 0L }", "class Counter { companion object { var n = 0L } }")) {
+            val e = genError(GenFixture.file(unrelated = counter, function = fn), fn)
+            assertEquals("unique-closure", e.code, e.toString())
+            assertTrue("name Counter, which can hold state and is not private" in e.message, e.message)
+        }
+        // A private object is part of the unit.
+        val own = "private object Counter { var n = 0L }"
+        val sha = reviewFingerprint(listOf(fn, own).joinToString("\n"))
+        assertEquals(emptyList(), genErrors(GenFixture.lock(gen = GenFixture.file(unrelated = own, function = fn), declaration = GenFixture.trusted(sha))))
+    }
+
+    @Test
+    fun `a name in backticks or through an import alias is the declaration it stands for`() {
+        val tick = GenFixture.PER_THREAD.replace("stripes", "`stripes`")
+        val e = genError(GenFixture.file(stripes = "private val stripes = AtomicLong(1)", perThread = tick), GenFixture.FUN, GenFixture.STRIPES, tick)
+        assertEquals("stale-review", e.code, e.toString())
+        assertTrue("(stripes, perThread)" in e.message, e.message)
+        val aliased = GenFixture.PER_THREAD.replace("stripes", "s")
+        val file = GenFixture.file(stripes = "private val stripes = AtomicLong(1)", perThread = aliased).replace("import java", "import fixture.stripes as s\nimport java")
+        val viaAlias = genError(file, GenFixture.FUN, GenFixture.STRIPES, aliased)
+        assertEquals("stale-review", viaAlias.code, viaAlias.toString())
+        assertTrue("(stripes, perThread)" in viaAlias.message, viaAlias.message)
+    }
+
+    @Test
+    fun `a private operator or infix function that the generator calls is part of the unit`() {
+        for ((modifier, call) in listOf("operator" to "t % 1", "infix" to "t rem 1")) {
+            val fn = "fun nextToken(): String {\n    val t = perThread.get()\n    return \"local-\" + ($call)\n}"
+            val format = "private $modifier fun LongArray.rem(i: Int): String = \"\${this[0]}-\${++this[1]}\""
+            val constant = "private $modifier fun LongArray.rem(i: Int): String = \"same\""
+            val e = genError(GenFixture.file(unrelated = constant, function = fn), fn, GenFixture.STRIPES, GenFixture.PER_THREAD, format)
+            assertEquals("stale-review", e.code, e.toString())
+            assertTrue("(stripes, perThread, rem)" in e.message, e.message)
+        }
+    }
+
+    @Test
+    fun `a declaration that uses the private state of the generator is part of the unit`() {
+        val reset = "fun reset() { stripes.set(START) }\n\nprivate const val START = 0L"
+        val e = genError(GenFixture.file(unrelated = reset), GenFixture.FUN, GenFixture.STRIPES, GenFixture.PER_THREAD)
+        assertEquals("stale-review", e.code, e.toString())
+        assertTrue("(stripes, perThread, reset, START)" in e.message, e.message)
+        // A function that shares only a private function with the generator cannot change the state: it is outside the unit.
+        val fn = "fun nextToken(): String {\n    val t = perThread.get()\n    return format(t)\n}"
+        val format = "private fun format(t: LongArray): String = \"local-\${t[0]}-\${++t[1]}\""
+        val sha = reviewFingerprint(listOf(fn, GenFixture.STRIPES, GenFixture.PER_THREAD, format).joinToString("\n"))
+        val shared = GenFixture.file(unrelated = "$format\n\nfun other() = format(longArrayOf(0, 0))", function = fn)
+        assertEquals(emptyList(), genErrors(GenFixture.lock(gen = shared, declaration = GenFixture.trusted(sha))))
+        // It must not depend on state outside the review either.
+        val open = genError(GenFixture.file(unrelated = "fun reset() { stripes.set(start) }\n\nvar start = 0L"), GenFixture.FUN)
+        assertEquals("unique-closure", open.code, open.toString())
+        assertTrue("name start," in open.message, open.message)
+    }
+
+    @Test
+    fun `a generator that is a member of an object is unique-closure`() {
+        val member = "fun nextToken(): String = \"local-\${n.incrementAndGet()}\""
+        val gen = "package fixture\n\nimport java.util.concurrent.atomic.AtomicLong\n\nobject Gen {\n    private val n = AtomicLong(0)\n    $member\n}\n"
+        val declaration = GenFixture.trusted(reviewFingerprint(member)).replace("fixture.nextToken", "fixture.Gen.nextToken")
+        val e = genErrors(GenFixture.lock(body = "result.set(Gen.nextToken())\ne", gen = gen, declaration = declaration)).single()
+        assertEquals("unique-closure", e.code, e.toString())
+        assertTrue("is a member of Gen" in e.message, e.message)
     }
 
     private fun kv(args: List<String>): Triple<Int, String, String> {

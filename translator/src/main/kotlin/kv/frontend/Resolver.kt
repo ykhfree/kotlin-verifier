@@ -782,8 +782,8 @@ class SidecarResolver(
      * declaration of [fn] from its first modifier keyword (else `fun`) to its end. A function of the compiled sources is read from its file; a library
      * function from its source under [reviewRoot] ([ReviewedSource.library]). A missing fingerprint, a stale one
      * (`stale-review`) and a source that cannot be found are errors; the messages carry the fingerprint of the text now.
-     * The unit of a `= unique` generator (G1) also holds each private top-level declaration of its file that it names,
-     * transitively ([ReviewedSource.closure]). If it names a top-level var, or a val that is not const, that is not private, that is `unique-closure`.
+     * The unit of a `= unique` generator (G1) also holds the declarations of [ReviewedSource.closure]. A generator that is
+     * not a top-level function, or whose unit names a declaration with state that is not private, is `unique-closure`.
      */
     private fun reviewed(
         t: TrustedDecl,
@@ -817,15 +817,16 @@ class SidecarResolver(
                     (reviewRoot?.let { " under $it" } ?: ""),
             )
         if (t.unique == null) return fingerprint(t, "trusted fun", decl.reviewedText, "the declaration at ${decl.where}")
-        // G1: a generator keeps its state in private top-level properties, so its unit holds the ones it names.
-        val closure = ReviewedSource.closure(decl)
-        val open = closure.filter { !it.private && it.holdsState }
-        if (open.isNotEmpty()) {
-            return err(at, "unique-closure", "generator ${t.shortName} at ${decl.where} names the top-level propert(ies) ${open.joinToString { it.name }}, which are not private and not const: code outside the review can change them or the objects they point to, so the review cannot vouch that no call repeats a value")
+        // G1: a generator keeps its state in private top-level declarations, so its unit holds them and the code that uses them.
+        if (decl.classes.isNotEmpty()) {
+            return err(at, "unique-closure", "generator ${t.shortName} at ${decl.where} is a member of ${decl.classes.joinToString(".")}: the review covers only state in private top-level declarations. Make it a top-level function")
         }
-        val own = closure.filter { it.private }
+        val (own, open) = ReviewedSource.closure(decl)
+        if (open.isNotEmpty()) {
+            return err(at, "unique-closure", "generator ${t.shortName} at ${decl.where} and its reviewed declarations name ${open.joinToString { it.name }}, which can hold state and is not private: code outside the review can change that state, so the review cannot vouch that no call repeats a value")
+        }
         val kotlin = (listOf(decl.reviewedText) + own.map { it.reviewedText }).joinToString("\n")
-        fingerprint(t, "trusted fun", kotlin, "the declaration at ${decl.where} and the ${own.size} private top-level declaration(s) of its file that it names (${own.joinToString { it.name }})")
+        fingerprint(t, "trusted fun", kotlin, "the declaration at ${decl.where} and the ${own.size} top-level declaration(s) of its file that it names or that use its private state (${own.joinToString { it.name }})")
     }
 
     /**
