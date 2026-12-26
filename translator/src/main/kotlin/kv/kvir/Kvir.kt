@@ -31,12 +31,17 @@ sealed interface KType {
 /**
  * A sidecar `type`: opaque when [template] is null, else a string template abstracted to its Long part. [kclass] is
  * the Kotlin class an opaque type stands for (DESIGN-B.md 2.2), e.g. `java/lang/reflect/Method`; null for a String type.
+ * [unique] is true for an opaque type that a `= unique` generator makes (G1).
  */
 data class AbsType(
     val name: String,
     val template: String?,
     val kclass: String? = null,
-)
+    val unique: Boolean = false,
+) {
+    /** True if the type is encoded as Int with NULL = -1: a template type or a generated type. */
+    val token: Boolean get() = template != null || unique
+}
 
 /**
  * An object module (v0: a Kotlin object or companion object), an instance module (DESIGN-B.md 2.1: a class, S = this)
@@ -155,6 +160,21 @@ data class Operation(
     val body: List<Stmt>,
     /** The reserve step before [action] (DESIGN-D.md 2.1, 6.2); null for an operation of one atomic action. */
     val reserve: Reserve? = null,
+    /** G3: the read-only fast path before [action] (DESIGN-v0.md 2.15); null without one. [body] does not hold it. */
+    val fast: Fast? = null,
+)
+
+/**
+ * G3 (DESIGN-v0.md 2.15): a read-only fast path that may end the operation before its action. [get] reads the action's
+ * map once. [body] is `if (v != null) { let x := v.f; if (c) return L }`: at most one field read of the value, and a
+ * return of a literal on the taken branch. [readKey] is the arbitrary key that [get] reads when its key is not the
+ * action key; null when it is. Its FIR nodes are in the action's translated set.
+ */
+data class Fast(
+    val get: RacyGet,
+    val body: List<Stmt>,
+    val readKey: Local?,
+    val pos: Pos,
 )
 
 /**
@@ -283,6 +303,15 @@ data class NondetCall(
     override val pos: Pos,
 ) : Origin
 
+/**
+ * A property of another object, or a top-level property, read inside the action. The value can change between reads,
+ * so each read is a new arbitrary value.
+ */
+data class OutsideRead(
+    val property: String,
+    override val pos: Pos,
+) : Origin
+
 /** Module state read outside every action. */
 data class RacyRead(
     override val pos: Pos,
@@ -381,6 +410,17 @@ data class RunAction(
 data class Fresh(
     val v: Local,
     val cls: ObjClass,
+    val fn: String,
+    override val pos: Pos,
+) : Stmt
+
+/**
+ * A call of the trusted `= unique` generator [fn] inside an action (G1): [v] is a non-null value of opaque [type] that
+ * no earlier call returned. The emitter marks it with the tool ghost `gGen`.
+ */
+data class Generate(
+    val v: Local,
+    val type: KType.Abs,
     val fn: String,
     override val pos: Pos,
 ) : Stmt

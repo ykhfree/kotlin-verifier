@@ -113,6 +113,17 @@ class ParserTest {
     }
 
     @Test
+    fun `parses a read free source with a dotted property name, and needs the name`() {
+        val op = parse("operation tryLock = fun C.tryLock {\n  free cap = read LocalLockLimit.maxEntries\n}").operations.single()
+        assertEquals(FreeSource.Read(Name("LocalLockLimit.maxEntries", SPos("t.kv", 2, 19))), op.free.single().source)
+        assertEquals(listOf("cap"), op.free.single().names.map { it.text })
+        val e = syntaxError("operation op = fun C.op {\n  free cap = read\n}")
+        assertTrue("a Kotlin property name" in e.message, e.message)
+        val unknown = syntaxError("operation op = fun C.op {\n  free cap = reads LocalLockLimit.maxEntries\n}")
+        assertTrue("expected 'local', 'param', 'this.', 'call' or 'read'" in unknown.message, unknown.message)
+    }
+
+    @Test
     fun `parses the abstract type of a free value after its first name`() {
         val op =
             parse(

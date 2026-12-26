@@ -12,6 +12,7 @@ This directory holds the golden KVIR text that `GoldenTest` compares with the lo
 | `coroutine/ledger.kvir`, `core/ledger.kvir`, `reactor/ledger.kvir` | M4: the ledger of each module file and its ASSUMPTION diagnostics |
 | `aspect/{core-spring,webflux,coroutine}/getOrCreate.kvir` | DESIGN-B.md B2: the operation of each Spring aspect module (`AspectGoldenTest`; section "Spring aspects" below) |
 | `aspect/{core-spring,webflux,coroutine}/ledger.kvir` | DESIGN-B.md B2: the ledger of every audited file of each aspect module |
+| `fast/core.fast_tryLock.vpr` | DESIGN-v0.md 2.15 (G3): the Viper method of the fast path that `FastPathEmitTest` adds to core `tryLock` (`lockMap[completeKey]?.let { if (now <= it.expiresAt) return null }` before compute) |
 
 How to read and update:
 

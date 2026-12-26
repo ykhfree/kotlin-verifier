@@ -1,11 +1,14 @@
 package kv.frontend
 
 import kv.Harness
+import kv.ReqShield
 import kv.cli.runCli
 import kv.sidecar.SidecarError
+import kv.sidecar.SidecarLoader
 import kv.sidecar.checkSidecar
 import kv.sidecar.parseSidecar
 import kv.sidecar.reviewFingerprint
+import kv.sidecar.stripComments
 import kv.verify.Silicon
 import kv.verify.keyAssumptions
 import org.junit.jupiter.api.io.TempDir
@@ -38,7 +41,7 @@ class KeyClauseTest {
         |
         |class Item(val name: String)
         |
-        |class Cache {
+        |class Cache() {
         |    private val items = ConcurrentHashMap<String, Item>()
         |
         |    $keyFunction
@@ -86,17 +89,23 @@ class KeyClauseTest {
         |
         """.trimMargin()
 
-    /** The resolver's errors for [kotlin] and [sidecar], which must pass its own checks. */
-    private fun resolve(
+    /** The frontend result for [kotlin] and [sidecar], which must pass its own checks. */
+    private fun frontend(
         kotlin: String,
         sidecar: String,
-    ): List<SidecarError> {
+    ): FrontendResult {
         val parsed = parseSidecar("Cache.kv", sidecar)
         assertEquals(emptyList(), checkSidecar(parsed), "the sidecar checks")
         val result = Frontend.run(listOf(File(dir, "Cache.kt").apply { writeText(kotlin) }), listOf(Harness.stdlib), emptyList(), parsed)
         assertTrue(result.compiled, result.messages + kotlin)
-        return result.sidecarErrors
+        return result
     }
+
+    /** The resolver's errors for [kotlin] and [sidecar], which must pass its own checks. */
+    private fun resolve(
+        kotlin: String,
+        sidecar: String,
+    ): List<SidecarError> = frontend(kotlin, sidecar).sidecarErrors
 
     private fun check(sidecar: String) = checkSidecar(parseSidecar("Cache.kv", sidecar)).map { it.code }
 
@@ -331,5 +340,247 @@ class KeyClauseTest {
         val (unsigned, errors) = verify(source, text)
         assertEquals(4, unsigned, errors)
         assertTrue("error[missing-key]: operation get has no key clause" in errors, errors)
+    }
+
+    // ---- key parts (DESIGN-v0.md 4.2 "key part") ----
+
+    private val scopeField = "private var scope: String = \"\""
+    private val scopeConstructor = "internal constructor(scope: String) : this() {\n        this.scope = scope\n    }"
+    private val scoped = "$scopeField\n\n    $scopeConstructor"
+
+    /** The key function of the core form: it reads the key part itself. */
+    private val scopedKeyOf = "fun keyOf(user: String, kind: String): String = \"${'$'}scope${'$'}user/${'$'}kind\""
+
+    private fun keyDecl(
+        function: String,
+        reads: String = "",
+    ) = "trusted fun Cache.keyOf(kotlin.String, kotlin.String)$reads = key\n  reviewed \"t\" sha256 \"${reviewFingerprint(function)}\""
+
+    private val keyPart = "key part this.scope prefix-free"
+    private val scopedClause = "key k = call keyOf(this.scope, user, kind)"
+
+    /** The core form: keyOf reads this.scope, and the operation calls keyOf(user, kind). */
+    private fun core(
+        key: String = "keyOf(user, kind)",
+        members: String = scoped,
+        function: String = scopedKeyOf,
+        reads: String = " reads this.scope",
+        clause: String = scopedClause,
+        extra: String = keyPart,
+    ) = frontend(kotlin(get(viaParam.format(key)), members, function), sidecar(clause, extra = extra, keyDecl = keyDecl(function, reads)))
+
+    /** The coroutine form: keyOf takes the scope with the key, as keyOf(scope + user, kind). */
+    private fun coroutine(
+        key: String,
+        members: String = scoped,
+        clause: String = scopedClause,
+        op: String = get(viaParam.format(key)),
+        selector: String = "fun Cache.get",
+    ) = frontend(kotlin(op, members), sidecar(clause, extra = keyPart, keyDecl = keyDecl(keyOf), selector = selector))
+
+    private fun codes(r: FrontendResult) = r.sidecarErrors.map { it.code }
+
+    @Test
+    fun `the core, coroutine and template forms give the atoms this-scope, user, kind`() {
+        assertEquals(emptyList(), codes(core()))
+        for (key in listOf("keyOf(scope + user, kind)", "keyOf(this.scope + user, kind)", "keyOf(\"${'$'}scope${'$'}user\", kind)", "keyOf(\"${'$'}{this.scope}${'$'}user\", kind)")) {
+            assertEquals(emptyList(), codes(coroutine(key)), key)
+        }
+        // A local val that holds the scope is followed to its initializer.
+        val viaLocal = get("val s = scope\n        " + viaParam.format("keyOf(s + user, kind)"))
+        assertEquals(emptyList(), codes(coroutine("", op = viaLocal)))
+    }
+
+    @Test
+    fun `a key without the scope, or with the scope elsewhere, is key-mismatch`() {
+        // KS1, coroutine form: the code drops the scope.
+        assertMismatch(coroutine("keyOf(user, kind)").sidecarErrors, "keyOf(user, kind)")
+        // KS2: the concatenation starts with the parameter.
+        assertMismatch(coroutine("keyOf(user + scope, kind)").sidecarErrors, "keyOf(user + scope, kind)")
+        assertMismatch(coroutine("keyOf(\"${'$'}user${'$'}scope\", kind)").sidecarErrors, "keyOf(\"${'$'}user${'$'}scope\", kind)")
+        // Literal text in the template, a second parameter, or the scope alone.
+        for (key in listOf("keyOf(\"${'$'}scope:${'$'}user\", kind)", "keyOf(scope + kind, kind)", "keyOf(scope, kind)", "keyOf(user, scope + kind)")) {
+            assertMismatch(coroutine(key).sidecarErrors, key)
+        }
+        // A concatenation whose tail is no parameter gives no atoms, even if the clause leaves the parameter out.
+        assertMismatch(coroutine("keyOf(scope + \"x\", kind)", clause = "key k = call keyOf(this.scope, kind)").sidecarErrors, "keyOf(scope + \"x\", kind)")
+        // The clause without the scope refuses a key with it.
+        assertMismatch(coroutine("keyOf(scope + user, kind)", clause = "key k = call keyOf(user, kind)").sidecarErrors, "keyOf(scope + user, kind)")
+        // The core form: the clause must name the key part that keyOf reads.
+        assertMismatch(core(clause = "key k = call keyOf(user, kind)").sidecarErrors, "keyOf(user, kind)")
+    }
+
+    @Test
+    fun `the scope of another object is not this scope`() {
+        val other = "$scoped\n    private val other: Cache? = null"
+        assertMismatch(coroutine("keyOf(other!!.scope + user, kind)", members = other).sidecarErrors, "keyOf(other!!.scope + user, kind)")
+        assertMismatch(coroutine("keyOf(Cache().scope + user, kind)").sidecarErrors, "keyOf(Cache().scope + user, kind)")
+        // A property that is not a key part is no atom.
+        val plain = "$scoped\n    private val prefix: String = \"p:\""
+        assertMismatch(coroutine("keyOf(prefix + user, kind)", members = plain).sidecarErrors, "keyOf(prefix + user, kind)")
+    }
+
+    @Test
+    fun `an operation of an inner class does not have the outer object as its own this`() {
+        fun inner(body: String) = "inner class View {\n        fun get(user: String, kind: String): Item {\n            $body\n        }\n    }"
+        val coroutineForm = inner("return items.computeIfAbsent(keyOf(this@Cache.scope + user, kind)) { create(user) }")
+        assertMismatch(coroutine("", op = coroutineForm, selector = "fun Cache.View.get").sidecarErrors, "keyOf(this@Cache.scope + user, kind)")
+        val coreForm = inner("return items.computeIfAbsent(keyOf(user, kind)) { create(user) }")
+        val errors = frontend(kotlin(coreForm, scoped, scopedKeyOf), sidecar(scopedClause, extra = keyPart, keyDecl = keyDecl(scopedKeyOf, " reads this.scope"), selector = "fun Cache.View.get")).sidecarErrors
+        assertMismatch(errors, "keyOf(user, kind)")
+    }
+
+    @Test
+    fun `a key function that reads a key part needs the operation's own object as receiver`() {
+        val other = "$scoped\n    private val other = Cache()"
+        assertMismatch(core(key = "other.keyOf(user, kind)", members = other).sidecarErrors, "other.keyOf(user, kind)")
+        assertMismatch(core(key = "with(Cache()) { keyOf(user, kind) }").sidecarErrors, "with(Cache()) { keyOf(user, kind) }")
+        assertEquals(emptyList(), codes(core(key = "this.keyOf(user, kind)")))
+    }
+
+    @Test
+    fun `the reads of a template or concatenation body must be the declared reads`() {
+        fun reads(r: FrontendResult) = r.sidecarErrors.single { it.code == "key-reads" }.message
+        // KS1, core form: the body drops the scope; the review is stale too.
+        val dropped = "fun keyOf(user: String, kind: String): String = \"${'$'}user/${'$'}kind\""
+        assertEquals(listOf("key-reads"), codes(core(function = dropped)))
+        assertTrue("reads [] in its body, but its 'reads' names [this.scope]" in reads(core(function = dropped)))
+        // The body reads the scope, but keyOf declares no reads.
+        assertEquals(listOf("key-reads"), codes(core(reads = "", clause = "key k = call keyOf(user, kind)", extra = keyPart)))
+        // The body reads a receiver property that 'reads' does not name.
+        val members = "$scoped\n    private val tag: String = \"t\""
+        val tagged = "fun keyOf(user: String, kind: String): String = scope + tag + user + kind"
+        assertTrue("reads [this.scope, this.tag] in its body" in reads(core(members = members, function = tagged)))
+        // Parameters, the name of an enum parameter, consts and literals are no reads, and the tool checks such a body.
+        val enumMembers = "$scoped\n    enum class Kind { A, B }\n    companion object { const val PREFIX = \"p:\" }"
+        val op = "fun get(user: String, kind: Kind): Item {\n        return items.computeIfAbsent(keyOf(user, kind)) { create(user) }\n    }"
+
+        fun enumForm(body: String): FrontendResult {
+            val function = "fun keyOf(user: String, kind: Kind): String = \"$body\""
+            val decl = "trusted fun Cache.keyOf(kotlin.String, fixture.Cache.Kind) reads this.scope = key\n  reviewed \"t\" sha256 \"${reviewFingerprint(function)}\""
+            return frontend(kotlin(op, enumMembers, function), sidecar(scopedClause, extra = keyPart, keyDecl = decl))
+        }
+        assertEquals(emptyList(), codes(enumForm("${'$'}PREFIX${'$'}scope${'$'}{user}_${'$'}{kind.name}")))
+        assertEquals(listOf("key-reads"), codes(enumForm("${'$'}PREFIX${'$'}{user}_${'$'}{kind.name}")))
+        assertEquals(listOf("key-reads"), codes(enumForm("${'$'}{kind.name}${'$'}user")))
+        assertEquals(listOf("key-reads"), codes(enumForm("${'$'}PREFIX${'$'}user")))
+        // A body of another form is not checked: the signature covers it.
+        val call = "fun keyOf(user: String, kind: String): String = listOf(user, kind).joinToString()"
+        assertEquals(emptyList(), codes(core(function = call)))
+    }
+
+    @Test
+    fun `only constructors and init blocks of the class write a key part, on this`() {
+        fun keyPartErrors(members: String) = core(members = members).sidecarErrors.map { it.code }
+        assertEquals(emptyList(), keyPartErrors("$scopeField\n    init {\n        scope = \"a:\"\n    }"))
+        assertEquals(emptyList(), keyPartErrors("private var scope: String\n    init {\n        this.scope = \"a:\"\n    }"))
+        for (writer in listOf(
+            // KS3: a setter.
+            "fun rename(s: String) {\n        scope = s\n    }",
+            // Another object, in a constructor.
+            "internal constructor(scope: String, other: Cache) : this() {\n        other.scope = scope\n    }",
+            // A lambda in a constructor can run later.
+            "internal constructor(scope: String, n: Int) : this() {\n        Runnable { this.scope = scope }.run()\n    }",
+            // A nested class, and an inner class on the outer object.
+            "class Nested(val c: Cache) {\n        init {\n            c.scope = \"x\"\n        }\n    }",
+            "inner class Inner {\n        init {\n            this@Cache.scope = \"x\"\n        }\n    }",
+            // A property reference can write it.
+            "fun ref() = this::scope",
+        )) {
+            assertEquals(listOf("key-part"), keyPartErrors("$scoped\n    $writer"), writer)
+        }
+        assertEquals(listOf("key-part"), keyPartErrors("val scope: String = \"\""))
+        assertEquals(listOf("key-part"), keyPartErrors("private val scope: String get() = \"x\""))
+        assertEquals(listOf("key-part"), keyPartErrors("private val scope: String by lazy { \"x\" }"))
+        // A backing field with a custom getter: the getter can return another value at each call.
+        assertEquals(listOf("key-part"), keyPartErrors("private var scope: String = \"\"\n        get() = field + System.nanoTime()"))
+    }
+
+    @Test
+    fun `an empty initializer that a constructor replaces is a warning`() {
+        fun warnings(members: String) = core(members = members).let { r -> assertEquals(emptyList(), codes(r)); r.resolution!!.warnings }
+        val w = warnings(scoped).single()
+        assertEquals("key-part-empty", w.code)
+        assertEquals(
+            "key part this.scope: its initializer is \"\", and a constructor writes another value at Cache.kt:23. If an object keeps \"\", the values are not prefix-free, because \"\" is a prefix of every value",
+            w.message,
+        )
+        assertEquals(emptyList(), warnings("private var scope: String = \"a:\"\n\n    $scopeConstructor"))
+        assertEquals(emptyList(), warnings(scopeField))
+        assertEquals(emptyList(), warnings("$scopeField\n\n    internal constructor(n: Int) : this() {\n        scope = \"\"\n    }"))
+        // An init block is no constructor.
+        assertEquals(emptyList(), warnings("$scopeField\n    init {\n        scope = \"a:\"\n    }"))
+    }
+
+    @Test
+    fun `the sidecar checks a key part, its atoms and reads`() {
+        val declared = keyDecl(scopedKeyOf, " reads this.scope")
+        assertEquals(emptyList(), check(sidecar(scopedClause, extra = keyPart, keyDecl = declared)))
+        // `this.scope` or a `reads` entry without a key part.
+        assertEquals(listOf("key-part"), check(sidecar(scopedClause, keyDecl = keyDecl(keyOf))))
+        assertEquals(listOf("key-part"), check(sidecar("key k = param user", keyDecl = declared)))
+        // Only a key function reads key parts.
+        val notKey = "trusted fun Cache.other(kotlin.String) reads this.scope\n  reviewed \"t\" sha256 \"0000000000000000\""
+        assertEquals(listOf("key-function"), check(sidecar("key k = param user", extra = "$keyPart\n$notKey")))
+        assertEquals(listOf("duplicate-decl"), check(sidecar("key k = param user", extra = "$keyPart\n$keyPart")))
+        assertEquals(listOf("syntax"), runCatching { parseSidecar("Cache.kv", sidecar("key k = param user", extra = "key part this.scope unique")) }.exceptionOrNull().let { (it as kv.sidecar.SidecarException).errors.map { e -> e.code } })
+    }
+
+    @Test
+    fun `under review intent a key part needs a note, also in a draft`() {
+        fun errors(
+            extra: String,
+            draft: Boolean,
+        ) = checkSidecar(parseSidecar("Cache.kv", sidecar("", top = "review intent", operation = "result res", extra = extra)), draft = draft)
+            .filter { it.code != "missing-fingerprint" && it.code != "missing-key" && "vocabulary" !in it.message }.map { it.code to it.message.substringBefore(":") }
+        assertEquals(listOf("unreviewed" to "key part this.scope needs a 'reviewed' note"), errors(keyPart, draft = false))
+        assertEquals(listOf("unreviewed" to "key part this.scope needs a 'reviewed' note"), errors(keyPart, draft = true))
+        assertEquals(emptyList(), errors("$keyPart\n  reviewed \"t\"", draft = false))
+        // Without review intent a key part needs no note.
+        assertEquals(emptyList(), check(sidecar("key k = param user", extra = keyPart)))
+    }
+
+    @Test
+    fun `the note of a key part covers the property and the constructors and init blocks that write it`() {
+        val unit = "private var scope: String = \"\"\n" + scopeConstructor
+        val signed = "$keyPart\n  reviewed \"t\" sha256 \"${reviewFingerprint(unit)}\""
+        assertEquals(emptyList(), codes(core(extra = signed)))
+        val init = "init {\n        require(scope.length < 9)\n    }"
+        // A constructor or init block that does not write the key part is outside the unit.
+        assertEquals(emptyList(), codes(core(extra = signed, members = "$scoped\n    $init")))
+        val changed = scoped.replace("this.scope = scope", "this.scope = scope + \":\"")
+        assertEquals(listOf("stale-review"), codes(core(extra = signed, members = changed)))
+        assertEquals(listOf("stale-review"), codes(core(extra = signed, members = scoped.replace("= \"\"", "= \"a:\""))))
+        val missing = core(extra = "$keyPart\n  reviewed \"t\"").sidecarErrors.single()
+        assertEquals("missing-fingerprint", missing.code)
+        assertTrue("the reviewed note of key part this.scope has no fingerprint: write sha256 \"${reviewFingerprint(unit)}\"" in missing.message, missing.message)
+    }
+
+    @Test
+    fun `the report names what a key part and reads leave to the reviewer`() {
+        val lines = keyAssumptions(parseSidecar("Cache.kv", sidecar(scopedClause, extra = keyPart, keyDecl = keyDecl(scopedKeyOf, " reads this.scope"))))
+        assertTrue(lines[0].startsWith("Key function keyOf (Cache.keyOf): a person read that its result depends only on its arguments and this.scope, and that two inputs share a key only where the spec wants one entry, when each key part takes values from its prefix-free set;"), lines[0])
+        assertTrue(lines[1].startsWith("Key part this.scope: a person read that over all objects that share the module state, its values form a prefix-free set;"), lines[1])
+        assertTrue("not the code that calls the constructors" in lines[1], lines[1])
+    }
+
+    // ---- the signed req-shield specs (2e792d2) ----
+
+    /** The new syntax changes no contract text and no key clause unit, so no signed fingerprint goes stale. */
+    @Test
+    fun `the signed key clauses and key functions of the req-shield specs keep their fingerprints`() {
+        val specs = File(System.getProperty("kv.specDir"), "reqshield")
+        val coroutine = SidecarLoader.load(File(specs, "keylocallock.coroutine.kv"))
+        val lockKeyOf = coroutine.trusted.single { it.key }
+        val body = "internal fun lockKeyOf(\n    key: String,\n    lockType: LockType,\n): String = \"${'$'}LOCK_KEY_PREFIX${'$'}{key}_${'$'}{lockType.name}\""
+        assertEquals(emptyList(), lockKeyOf.reads)
+        assertEquals("f21be2b6a4871400", reviewFingerprint(stripComments(lockKeyOf.contract) + "\n" + body))
+        for (variant in listOf("core", "coroutine", "reactor")) {
+            val sidecar = SidecarLoader.load(File(specs, "keylocallock.$variant.kv"))
+            assertEquals(emptyList(), checkSidecar(sidecar), variant)
+            assertEquals(listOf("652e62390042f0d1", "fb3d3be275e0c627", "478435d31093f3ba"), sidecar.operations.map { it.key!!.sha256 }, variant)
+        }
+        val outcome = Frontend.resolve(File(specs, "keylocallock.core.kv"), ReqShield.dir, ReqShield.classpath, ReqShield.kotlincArgs)
+        assertEquals(emptyList(), outcome.errors)
     }
 }

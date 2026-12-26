@@ -235,6 +235,7 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    - `review intent`가 없으면 `ensures`와 `invariant`는 서명 없이도 통과한다. 이 절을 `true`로 약하게 고쳐도 PROVEN이다. 보고서의 `Unsigned clauses` 줄이 서명 없는 절을 싣는다. 예제의 sidecar도 이 경우다.
    - `review intent` 줄 자체는 서명이 덮지 않는다. 이 줄을 지우면 이 줄이 요구하는 검사가 모두 꺼진다. 그래서 이 줄이 남아 있는지 사람이 본다.
    - 연산마다 key 절을 쓴다 (예: `key k = param user`). key 절은 코드가 맵에 써야 할 key를 정한다. `review intent` 아래에서는 필수다. 없으면 틀린 key를 쓰는 코드도 PROVEN이고, 보고서의 `Key not specified` 줄이 그 연산을 싣는다. 예제의 sidecar도 이 경우다. 문법은 `DESIGN-v0.md` 4.2 "key 절"에 있다.
+   - key에 인스턴스 필드가 들어가면(예: req-shield의 `keyScope`) 그 필드를 `key part this.P prefix-free`로 선언하고, key 절에 원자 `this.P`로 적는다 (예: `key k = call lockKey(this.keyScope, key, lockType)`). key 함수가 본문에서 그 필드를 읽으면 `trusted fun ... reads this.P = key`로 적는다. 규칙은 `DESIGN-v0.md` 4.2 "key 부분"에 있다.
    - `hole`과 `invariant`의 trigger(`{ ... }`)에는 `has(S, x)`를 쓰지 않는다. 대신 `S.m[x]`를 쓴다.
    - 참고 sidecar는 `review intent` 아래에 있다. 그래서 의도 절마다 `source` 줄과 서명(`reviewed`)이 필요하다. 서명하기 전에는 `kv resolve`, `kv lower`, `kv verify`에 `--draft`를 붙이면 서명 없는 의도 절이 오류가 아니다. 이때 `kv verify`의 PROVEN은 exit code가 0이 아니라 5다.
 6. `trusted fun`의 `reviewed` 줄에서 `sha256 "..."`을 뺀 채로 이름을 묶는다.
@@ -273,6 +274,10 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
 | `error[missing-fingerprint]` | `trusted fun`에 서명이 없다 | 본문을 읽고 메시지의 `sha256` 값을 `reviewed` 뒤에 붙인다 (5단계 6번) |
 | `error[missing-key]` | `review intent` 아래의 연산에 key 절이 없다 | `key k = param NAME`, `key k = call FN(ARG, ...)`, `key k = local` 중 하나를 쓴다 (5단계 5번) |
 | `error[key-mismatch]` | 코드가 맵에 쓰는 key가 key 절과 다르다 | 코드가 틀렸으면 코드를 고친다. 명세가 틀렸으면 key 절을 고치고 다시 서명한다 |
+| `error[key-reads]` | key 함수 본문이 `this`에서 읽는 프로퍼티가 `reads`와 다르다 | 코드가 틀렸으면 코드를 고친다. 명세가 틀렸으면 `reads`를 고치고 다시 서명한다 |
+| `error[key-part]` | key 부분이 `private` 프로퍼티가 아니거나, 생성자와 `init` 블록 밖에서 쓰인다. 또는 `this.P`나 `reads`가 선언되지 않은 key 부분을 가리킨다 | 메시지의 위치를 본다. 필드를 생성자에서만 정하게 고치거나 `key part` 선언을 더한다 |
+| `warning[key-part-empty]` | key 부분의 초기화식이 `""`이고 생성자가 다른 값을 쓴다. `""`는 모든 값의 접두사다 | 모든 객체가 같은 모양의 비지 않은 값(예: `"name:"`)을 갖게 고친다. 서명하는 사람은 값의 집합이 접두사 자유인지 본다 |
+| `error[unique-closure]` | 생성 함수(`= unique`)가 `private`이 아닌 최상위 `var`나, `const`가 아닌 `val`을 부른다. 서명 밖의 코드가 그 값이나 그 값이 가리키는 객체(예: `AtomicLong`)를 바꿀 수 있다 | 그 property를 `private`으로 바꾸거나 생성 함수가 부르지 않게 고친다 |
 | `error[stale-review]` | 서명 뒤에 함수나 명세 절이 바뀌었다 | 다시 읽고 메시지의 새 `sha256` 값으로 바꾼다 (4단계) |
 | 코드가 맞는데 `FAILED` | 보조 불변식(`hole MI_INV`)이 약할 수 있다 | 예제에서 `hole`을 `true`로 바꾸면 맞는 코드도 `P_once`가 FAILED다. 불변식을 보강한다. FAILED가 항상 코드 버그는 아니다 |
 | `INCOMPLETE` 또는 `UNSUPPORTED` | 도구가 번역하지 못하는 구문이 있다 | `kv lower`로 위치를 찾는다. 아래 "알려진 한계"를 본다 |
@@ -310,9 +315,11 @@ PROVEN은 모델 위의 증명이다. Silicon이 확인하지 않는 가정이 �
 5. 로그와 거부 카운터는 모델 상태에 영향이 없다.
 6. 다른 key의 action은 원자적 카운터만 공유한다. 그래서 key 하나씩 증명한다.
 7. 토큰 템플릿(`"local-" + n`)은 카운터 값이 다르면 다른 문자열을 만든다.
+   생성 함수(`trusted fun ... = unique T`)는 매번 null이 아닌 새 문자열을 반환하고, 모델이 읽는 상태를 바꾸지 않는다. 사람이 본문과 그 본문이 부르는 `private` 최상위 선언을 읽고 확인했다.
 8. `Error`(예: `OutOfMemoryError`)는 치명적이다. 그 뒤에 실행되는 action은 없다.
-9. key 함수(`trusted fun ... = key`)의 결과는 인자에만 달려 있고, 명세가 원할 때만 두 입력이 같은 key를 갖는다. 사람이 본문을 읽고 확인했다.
+9. key 함수(`trusted fun ... = key`)의 결과는 인자와 `reads`의 key 부분에만 달려 있고, 명세가 원할 때만 두 입력이 같은 key를 갖는다. 사람이 본문을 읽고 확인했다. key 부분(`key part this.P prefix-free`)의 값은 접두사 자유 집합이다. 사람이 생성자를 읽고 확인했다. 생성자를 부르는 코드는 확인하지 않는다.
 10. 신뢰 모델은 JDK 21과 모델 출처에 적힌 라이브러리 버전의 동작이다. 프로그램을 실행하는 버전과 같은지는 확인하지 않는다.
+11. fast path(`use jdk.ConcurrentHashMap.linearizableGet`)가 있으면 두 가지를 더 가정한다. T1: `ConcurrentHashMap.get`은 호출 중 어느 시점의 값을 반환한다 (Javadoc "Retrievals reflect the results of the most recently completed update operations holding upon their onset", ConcurrentHashMap.java:87-89). T2: `@Volatile` 필드 읽기는 마지막 쓰기를 보고, `long`은 찢어지지 않는다 (JLS 17.4.4, 17.7). fast path의 조기 반환을 action의 조기 반환으로 보는 논증도 Silicon이 확인하지 않는다 (`DESIGN-v0.md` 2.15).
 
 상태 필드가 `private`이면 도구는 모듈 파일만 감사한다. `internal`이면 같은 소스 세트(`src/main` 등)의 모든 파일을 감사해야 한다. `source`에서 빠진 `.kt` 파일이나 `.java` 파일이 있으면 판정은 INCOMPLETE다. 보고서의 `Audited files` 줄이 감사한 파일과 도구가 찾아본 폴더를 싣는다.
 
@@ -383,18 +390,21 @@ anchor는 `jira:10042#description/23025083`처럼 생겼다. 뒤의 8자리는 �
 
 - 코드를 고치지 않고 검증하지만, 코드가 아래 모양이어야 한다. aspect 캐시에서 다음 코드는 지원하지 않는다.
   - key 타입이 `String`이나 `java.lang.reflect.Method`가 아닌 맵 (`Long`, `UUID`, `data class` 등)
-  - `ConcurrentHashMap(64)`처럼 인자를 준 초기화, `ConcurrentMap`이나 `MutableMap`으로 선언한 필드
+  - `ConcurrentMap`이나 `MutableMap`으로 선언한 필드
   - 맵 전체를 비우는 `clear()`
   - `object`에 둔 캐시. 도구는 `object`를 토큰 프로토콜로만 증명한다. 캐시는 클래스로 둔다
   - `computeIfAbsent(k) { Session(it) }`처럼 람다에서 생성자를 바로 부르는 코드. 생성은 `trusted fun`으로 적을 함수에 둔다
   - 생성 함수가 `Session(k).also { ... }`처럼 생성자 호출이 아닌 식을 반환하는 코드
   - 여러 값으로 만든 `String` key를 쓰면서 생성 함수에 그 key가 아닌 값을 넘기는 코드 (예: `computeIfAbsent(keyOf(user, kind)) { create(user) }`). 판정이 INCOMPLETE다. 생성 함수에 그 key를 넘긴다
   - 생성자로 주입받은 함수나 인터페이스(loader)로 값을 만드는 코드
-- L1 토큰 프로토콜의 토큰은 카운터로 만든 문자열만 된다(예: `"local-" + n`). `UUID` 토큰은 지원하지 않는다.
+- 모듈 상태 맵(L1과 aspect 모두)은 빈 `ConcurrentHashMap`으로 초기화해야 한다. 인자가 없거나 크기 인자(`Int`, `Float`)만 있으면 빈 맵으로 읽는다 (예: `ConcurrentHashMap(64)`, `ConcurrentHashMap(16, 0.75f, 4)`). 다른 인자를 준 초기화(예: `ConcurrentHashMap(otherMap)`)는 지원하지 않는다.
+- L1 토큰 프로토콜의 토큰은 두 가지만 된다. 첫째는 카운터로 만든 문자열이다(예: `"local-" + n`, `type Token = template "local-${Long}"`). 둘째는 사람이 서명한 생성 함수가 만든 문자열이다(`type Token = opaque`와 `trusted fun ...() = unique Token`). 생성 함수는 토큰 프로토콜 모듈(`object`나 companion)의 action 안에서만 부를 수 있다. action 밖이나 캐시 클래스에서 부르면 UNSUPPORTED다. 생성 함수의 서명은 그 선언과, 그 선언이 이름으로 부르는 같은 파일의 `private` 최상위 선언을 덮는다. `private`이 아닌 최상위 `var`나 `const`가 아닌 `val`을 부르면 `unique-closure` 오류다. 도구는 `private`이 아닌 함수나 다른 파일의 코드는 덮지 않는다. 사람이 확인한다.
 - 위의 세 가지 모양만 다룬다. Reactor(`Mono` 사슬)로 쓴 client 프로토콜은 아직 읽지 못한다.
+- L1 토큰 프로토콜의 fast path(compute 앞의 조기 반환)는 두 모양만 된다: `lockMap[k]?.let { if (c) return L }`, 그리고 `val e = lockMap[k]` 다음의 `if (e != null && c) return L`이다. 조건 c는 없어도 된다. sidecar에 `use jdk.ConcurrentHashMap.linearizableGet`이 있어야 한다. 조기 반환은 하나이고 literal을 반환한다. 읽는 필드는 하나이고, 그 필드에 쓰는 action은 각 경로에서 한 번만, entry를 유지하는 경로에서만 쓴다. 그 필드는 `@Volatile`이어야 한다. 모양이 다르면 UNSUPPORTED이고 판정은 INCOMPLETE다. 규칙은 `DESIGN-v0.md` 2.15에 있다.
 - `compute` 앞의 지역 변수에서 계산한 값을 맵 값에 저장하면, 동작이 맞아도 FAILED일 수 있다. 도구가 그 계산을 번역하지 않아서 임의 값으로 보기 때문이다. `val expiresAt = now + timeout`을 `compute` 앞에 두는 코드가 그 예다. 그런 값은 `compute` 안에서 계산한다.
 - `compute` 안에서 모듈 상태가 아닌 `AtomicLong`을 증가시키면 UNSUPPORTED다. 통계용 카운터는 `compute` 밖에서 증가시킨다. 도구는 그런 카운터의 정확성을 증명하지 않는다.
 - 묶인 Kotlin 지역 변수의 계산식을 바꿔도(예: `val now = nowToEpochTime() + lockTimeoutMillis`) PROVEN이 그대로다. 도구가 `free` 값의 계산을 번역하지 않기 때문이다 (`DESIGN-v0.md` 2.12 규칙 1, `DESIGN-C.md` 10.16). 그래서 묶인 지역 변수의 계산식은 사람이 읽어야 한다.
+- action이 다른 객체의 property(예: `LocalLockLimit.maxEntries`)를 읽으면, 그 값은 읽을 때마다 새 임의 값이고 이름이 없다. 명세 식이 그 값을 써야 하면 `free cap = read LocalLockLimit.maxEntries`로 이름을 붙인다. 이 이름은 연산의 읽기 하나에만 붙는다. 연산이 그 property를 두 번 읽으면 연산은 UNSUPPORTED이고 판정은 INCOMPLETE다. 한 번만 읽도록 코드를 고친다(예: `val cap = LocalLockLimit.maxEntries`를 `compute` 안에 둔다). 연산이 읽지 않으면 이름은 코드가 쓰지 않는 파라미터이고, `kv lower`와 `kv verify`의 보고서가 INFO로 알린다. 규칙은 `DESIGN-v0.md` 2.12 규칙 8에 있다.
 - `free` 묶기는 서명이 덮지 않는다. `kv resolve`는 한 값을 두 번 묶는 것(`free-duplicate`)과, client에서 읽히지 않는 경로에 묶은 것(`free-unused`)을 잡는다 (`DESIGN-C.md` 10.16). 두 묶기를 맞바꾼 경우와 L1의 `param`·`local` 오묶기는 아직 잡지 못한다. 그런 sidecar는 FAILED나 ERROR가 된다.
 - Confluence 가져오기는 공식 API 스펙에 맞춰 만들었지만, 실제 Confluence 페이지로는 아직 확인하지 않았다 (`DESIGN-C.md` 10.8의 미확인 항목).
 - Jira 가져오기도 공식 API 스펙에 맞춰 만들었고, 실제 이슈로는 아직 확인하지 않았다 (`DESIGN-J.md` 11절의 미확인 항목).

@@ -167,6 +167,8 @@ data class ResolveOutcome(
     val module: Module?,
     /** The loaded sidecar, includes resolved; null if it did not parse. */
     val sidecar: Sidecar? = null,
+    /** The resolver's warnings ([Resolution.warnings]), with or without errors. */
+    val warnings: List<SidecarError> = emptyList(),
 )
 
 /** Runs the K2 compiler in-process with the kv FIR plugin. */
@@ -246,7 +248,7 @@ object Frontend {
         val result = run(files.values.flatten().distinct(), classpath, kotlincArgs, sidecar, root, onLowered = onLowered)
         if (!result.compiled) return ResolveOutcome(emptyList(), result.messages, null, null, sidecar)
         val ok = result.sidecarErrors.isEmpty()
-        return ResolveOutcome(result.sidecarErrors, null, result.resolution.takeIf { ok }, result.module.takeIf { ok }, sidecar)
+        return ResolveOutcome(result.sidecarErrors, null, result.resolution.takeIf { ok }, result.module.takeIf { ok }, sidecar, result.resolution?.warnings.orEmpty())
     }
 
     /** [f] itself if it is a file, or every .kt file under the directory [f], sorted by path; empty if neither. */

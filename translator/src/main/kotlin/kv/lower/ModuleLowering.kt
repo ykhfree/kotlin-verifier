@@ -8,6 +8,8 @@ import kv.kvir.DiagnosticKind
 import kv.kvir.MapVar
 import kv.kvir.Module
 import kv.kvir.Operation
+import kv.kvir.Unsupported
+import kv.kvir.fastPathViolations
 import kv.sidecar.Selector
 import kv.sidecar.Sidecar
 import kv.sidecar.SidecarException
@@ -85,7 +87,7 @@ internal fun lowerModule(
     val ledger = audit.run()
     // The input check needs the ledger; it changes no node's disposition, so the ledger stays valid (W14).
     val accesses = ledger.filter { it.node in audit.stateAccesses }
-    val operations =
+    val checked =
         operationActions.map { (decl, found, l0) ->
             val l = checkInputs(ctx, l0, accesses)
             val kotlin =
@@ -93,9 +95,18 @@ internal fun lowerModule(
                     is Selector.Fun -> "fun ${sel.target.text}"
                     is Selector.ComputeIn -> "compute in ${sel.target.text}"
                 }
-            Operation(decl.name.text, kotlin, found.inFunction?.let { ctx.posOf(it) } ?: found.site.pos, l.action, l.cells, l.result, l.body, l.reserve)
+            Operation(decl.name.text, kotlin, found.inFunction?.let { ctx.posOf(it) } ?: found.site.pos, l.action, l.cells, l.result, l.body, l.reserve, l.fast)
         }
     val stray = strayActions.map { checkInputs(ctx, it, accesses).action }
+    // DESIGN-v0.md 2.15: a fast path that breaks the shape rule or W25 makes its operation unsupported.
+    val actions = checked.map { it.action } + stray
+    val operations =
+        checked.map { op ->
+            val broken = fastPathViolations(op, ctx.classes.find { it.name == op.action.map.valueClass }, actions)
+            if (broken.isEmpty()) return@map op
+            val problems = broken.map { Unsupported("fast path", it.message, it.pos ?: op.fast!!.pos) }
+            op.copy(action = op.action.withProblems(problems), result = null, body = plainSection(op.action), fast = null)
+        }
     return Module(
         id = sidecar.modules.single().fqn.text,
         types = ctx.types,

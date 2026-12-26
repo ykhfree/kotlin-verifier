@@ -42,10 +42,10 @@ class LibraryConstantTest {
     }
 
     @Test
-    fun `C4 another stdlib const stays unsupported`() {
+    fun `C4 another stdlib const is its value (DESIGN-v0 2_12)`() {
         val f = LockFixture("if (e != null) e.expiresAt = Long.SIZE_BITS.toLong()\ne")
-        val u = assertUnsupported(f.lower(dir), "read of Companion.SIZE_BITS", f.at("Long.SIZE_BITS"))
-        println("C4 ${u.what}: ${u.reason}")
+        val text = assertSupported(f.lower(dir))
+        assertEquals(listOf("if ${f.e()} != null", "  ${f.e()}.expiresAt := 64", "exit keep"), shape(text))
     }
 
     @Test

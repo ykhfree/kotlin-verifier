@@ -73,6 +73,36 @@ internal data class ParamDeclaration(
     val where: String get() = whereOf(file, source, nameStart)
 }
 
+/**
+ * A secondary constructor or an init block of a class of a Kotlin file: a writer of a key part (DESIGN-v0.md 4.2 "key
+ * part"). [start] and [end] bound the whole declaration; [reviewStart] is its first modifier keyword, else its keyword.
+ */
+internal data class InitDeclaration(
+    val start: Int,
+    val reviewStart: Int,
+    val end: Int,
+    val source: String,
+) {
+    /** The reviewed text: from the first modifier keyword (else `constructor` or `init`) to the end. */
+    val reviewedText: String get() = source.substring(reviewStart, end)
+}
+
+/**
+ * A top-level declaration of a Kotlin file: a function, property, class, object or type alias. [holdsState] is true
+ * for a `var`, and for a `val` that is not `const`: it can point to a mutable object such as an AtomicLong. [reviewStart] (its first modifier keyword, else its keyword) and [end] bound the reviewed text.
+ */
+internal data class TopLevelDeclaration(
+    val name: String,
+    val private: Boolean,
+    val holdsState: Boolean,
+    val reviewStart: Int,
+    val end: Int,
+    val source: String,
+) {
+    /** The reviewed text: from the first modifier keyword (else the declaration keyword) to the end. */
+    val reviewedText: String get() = source.substring(reviewStart, end)
+}
+
 private fun whereOf(
     file: File,
     source: String,
@@ -178,6 +208,76 @@ internal object ReviewedSource {
         visit(tree.root)
         return out
     }
+
+    /** Every secondary constructor and init block of [file], in classes and objects at any depth. */
+    fun initializers(file: File): List<InitDeclaration> {
+        val text = file.readText()
+        val tree = KotlinLightParser.buildLightTree(text, null, null)
+        val out = mutableListOf<InitDeclaration>()
+
+        fun visit(node: LighterASTNode) {
+            for (child in tree.children(node)) {
+                when (child.tokenType) {
+                    KtNodeTypes.SECONDARY_CONSTRUCTOR, KtNodeTypes.CLASS_INITIALIZER -> {
+                        val parts = tree.children(child)
+                        val keyword = parts.firstOrNull { it.tokenType == KtTokens.CONSTRUCTOR_KEYWORD || it.tokenType == KtTokens.INIT_KEYWORD } ?: continue
+                        out += InitDeclaration(child.startOffset, tree.reviewStart(parts, keyword), child.endOffset, text)
+                    }
+                    KtNodeTypes.CLASS, KtNodeTypes.OBJECT_DECLARATION -> tree.children(child).filter { it.tokenType == KtNodeTypes.CLASS_BODY }.forEach(::visit)
+                }
+            }
+        }
+        visit(tree.root)
+        return out
+    }
+
+    /**
+     * The top-level declarations of the file of [decl] that [decl] names, and transitively those that a named private
+     * one names (G1). The list holds a named non-private declaration, but the tool does not follow its names. A name is
+     * the identifier of a reference expression, so a local with the same name also counts. [decl] itself is in the
+     * list only if the visited code names it, as a recursive call does. The list is in source order.
+     */
+    fun closure(decl: FunDeclaration): List<TopLevelDeclaration> {
+        val text = decl.source
+        val tree = KotlinLightParser.buildLightTree(text, null, null)
+        val tops = mutableListOf<TopLevelDeclaration>()
+        for (child in tree.children(tree.root)) {
+            if (child.tokenType !in TOP_LEVEL) continue
+            val parts = tree.children(child)
+            val name = parts.firstOrNull { it.tokenType == KtTokens.IDENTIFIER } ?: continue
+            val keyword = parts.firstOrNull { it.tokenType in DECLARATION_KEYWORDS } ?: continue
+            val modifiers = parts.firstOrNull { it.tokenType == KtNodeTypes.MODIFIER_LIST }?.let { tree.children(it) }.orEmpty()
+            val private = modifiers.any { it.tokenType == KtTokens.PRIVATE_KEYWORD }
+            val const = modifiers.any { it.tokenType == KtTokens.CONST_KEYWORD }
+            val holdsState = keyword.tokenType == KtTokens.VAR_KEYWORD || keyword.tokenType == KtTokens.VAL_KEYWORD && !const
+            tops += TopLevelDeclaration(text.substring(name.startOffset, name.endOffset), private, holdsState, tree.reviewStart(parts, keyword), child.endOffset, text)
+        }
+        // The offset and the name of each reference expression of the file.
+        val refs = mutableListOf<Pair<Int, String>>()
+
+        fun collect(node: LighterASTNode) {
+            if (node.tokenType == KtNodeTypes.REFERENCE_EXPRESSION) refs += node.startOffset to text.substring(node.startOffset, node.endOffset)
+            tree.children(node).forEach(::collect)
+        }
+        collect(tree.root)
+        val byName = tops.groupBy { it.name }
+        val found = mutableSetOf<TopLevelDeclaration>()
+
+        fun visit(
+            start: Int,
+            end: Int,
+        ) {
+            for ((_, name) in refs.filter { it.first in start until end }) {
+                for (d in byName[name].orEmpty()) if (found.add(d) && d.private) visit(d.reviewStart, d.end)
+            }
+        }
+        visit(decl.reviewStart, decl.end)
+        return found.sortedBy { it.reviewStart }
+    }
+
+    private val TOP_LEVEL = setOf(KtNodeTypes.FUN, KtNodeTypes.PROPERTY, KtNodeTypes.CLASS, KtNodeTypes.OBJECT_DECLARATION, KtNodeTypes.TYPEALIAS)
+    private val DECLARATION_KEYWORDS =
+        setOf(KtTokens.FUN_KEYWORD, KtTokens.VAL_KEYWORD, KtTokens.VAR_KEYWORD, KtTokens.CLASS_KEYWORD, KtTokens.INTERFACE_KEYWORD, KtTokens.OBJECT_KEYWORD, KtTokens.TYPE_ALIAS_KEYWORD)
 
     /** Where the reviewed text of a declaration with [parts] starts: its first modifier keyword, else [keyword]. */
     private fun FlyweightCapableTreeStructure<LighterASTNode>.reviewStart(

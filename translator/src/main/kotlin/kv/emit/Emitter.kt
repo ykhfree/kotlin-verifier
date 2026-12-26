@@ -8,6 +8,7 @@ import kv.kvir.ClockRead
 import kv.kvir.InstanceVal
 import kv.kvir.NondetCall
 import kv.kvir.Origin
+import kv.kvir.OutsideRead
 import kv.kvir.RacyRead
 import kv.kvir.Reservation
 import kv.kvir.Reserve
@@ -44,7 +45,9 @@ import kv.kvir.ModuleKind
 import kv.kvir.ActionKind
 import kv.kvir.Computed
 import kv.kvir.RunAction
+import kv.kvir.Fast
 import kv.kvir.Fresh
+import kv.kvir.Generate
 import kv.kvir.RacyGet
 import kv.kvir.Return
 import kv.kvir.Raise
@@ -163,6 +166,7 @@ internal fun Origin.kind(): String =
         is ClockRead -> "clock"
         is NondetCall -> "trusted call $model"
         is RacyRead -> "racy read"
+        is OutsideRead -> "read of $property, arbitrary at each read"
         is Computed -> "computed outside the action"
         is Reservation -> "reserved by the step before the action"
     }
@@ -185,6 +189,9 @@ const val FACT_ISSUE_ONLY = "tool fact ISSUE_ONLY"
 /** The report's names of the tool facts of reserve steps (DESIGN-D.md 2.1, 6.6). */
 const val FACT_MI_PEND = "tool fact MI_PEND"
 const val FACT_PEND = "tool fact PEND"
+
+/** The report's name of the tool fact of a `= unique` generator (G1). */
+const val FACT_MI_GEN = "tool fact MI_GEN"
 
 /** The note of a reserve step's fresh asserts (DESIGN-D.md 6.6 item 5): like a hole conjunct, they rest on MI only. */
 const val RESERVE_FRESH = "reserve: the next counter value may be issued or reserved; the hole must show that it is fresh"
@@ -250,7 +257,8 @@ private class Emitter(
     private val contract: ContractOnly?,
     private val onlyClause: Int?,
 ) {
-    private val w = VprWriter()
+    /** The writer of the program; [fastPath] swaps in a scratch writer for the action contract it wraps. */
+    private var w = VprWriter()
     private val methods = mutableListOf<EmittedMethod>()
     private val clauses = mutableListOf<EmittedClause>()
     private val assumed = contract?.assumed.orEmpty()
@@ -260,6 +268,9 @@ private class Emitter(
     private val anchor = s.modules.single().pos
 
     private val templates = m.types.filter { it.template != null }.map { it.name }.toSet()
+
+    /** The types encoded as Int with NULL = -1: the template types and the types of `= unique` generators (G1). */
+    private val intTypes = m.types.filter { it.token }.map { it.name }.toSet()
 
     /**
      * An instance module (DESIGN-B.md 5.4): no ghost record, witness or HIST; `set-once` lines, fresh-object
@@ -322,6 +333,12 @@ private class Emitter(
     private val pendCounter: String? by lazy { m.operations.firstNotNullOfOrNull { op -> op.reserve?.takeIf { op.action.status == Status.Supported }?.counter?.name } }
     private val pend get() = pendCounter != null
 
+    /**
+     * True if a `= unique` generator makes the ghost record's index type (G1). Only then does the program have the tool
+     * ghost `gGen` and MI_GEN, so that a module without a generator emits the same program as before.
+     */
+    private val gen: Boolean by lazy { !b && m.types.any { it.unique && it.name == ghost.index.text } }
+
     fun run(): Emitted {
         if (b) {
             listOf(map, cls, hole)
@@ -341,7 +358,10 @@ private class Emitter(
         m.operations.filter { it.action.status == Status.Supported }.forEach { op ->
             // DESIGN-D.md 6.6: the reserve step's method before the action's; it has no branch to probe (6.9 item 5).
             if (!reach) op.reserve?.let { reserveStep(op, it) }
-            action(op.action, op, s.operations.single { it.name.text == op.name })
+            val decl = s.operations.single { it.name.text == op.name }
+            action(op.action, op, decl)
+            // DESIGN-v0.md 2.15: a mode-b contract or a clause isolation run checks the action contract alone.
+            if (contract == null && onlyClause == null) op.fast?.let { fastPath(op, decl, it) }
         }
         if (contract == null) m.strayActions.filter { it.status == Status.Supported }.forEach(::stray)
         if (!reach && contract == null && onlyClause == null) {
@@ -355,7 +375,7 @@ private class Emitter(
     // ---- types and names ----
 
     /** The Viper type of a sidecar type name (ghost fields, probe parameters, trusted results). */
-    private fun stype(name: String): String = if (name in templates) "Int" else name
+    private fun stype(name: String): String = if (name in intTypes) "Int" else name
 
     private fun vtype(t: KType): String =
         when (t) {
@@ -398,11 +418,11 @@ private class Emitter(
 
     private fun domains() {
         w.comment("---- Abstract types (sidecar: type) ----")
-        m.types.filter { it.template == null }.forEach { t ->
+        m.types.filter { !it.token }.forEach { t ->
             w.line("domain ${t.name} {}", Source.Sidecar(s.types.single { it.name.text == t.name }.pos, "type ${t.name}"), comment = "opaque${t.kclass?.let { k -> " $k: == is its equals" } ?: ""}")
         }
         if (b) {
-            if (templates.isNotEmpty()) nullDefine()
+            if (intTypes.isNotEmpty()) nullDefine()
             w.put("\n")
             return
         }
@@ -420,7 +440,11 @@ private class Emitter(
     }
 
     private fun nullDefine() =
-        w.line("define NULL (-1)", Source.Generated("NULL"), comment = "null of a template type such as Token?; a template value \"...\${Long}\" is its Long n >= 0")
+        w.line(
+            "define NULL (-1)",
+            Source.Generated("NULL"),
+            comment = if (templates.isEmpty()) "null of a generated type such as Token? (G1)" else "null of a template type such as Token?; a template value \"...\${Long}\" is its Long n >= 0",
+        )
 
     /** The fields an object of [cls] carries: its flattened fields and, for a class a fresh function makes, `gFor`. */
     private val objectFields: List<String> get() = cls.fields.map { it.name } + listOfNotNull("gFor".takeIf { fresh })
@@ -440,6 +464,7 @@ private class Emitter(
                 w.line("field ${f.name.text}: ${stype(f.type.text)}", Source.Sidecar(f.name.pos, "ghost field ${f.name.text}"), comment = f.kind.name.lowercase().replace('_', '-'))
             }
             if (pend) w.line("field gPend: Bool", Source.Generated(FACT_PEND), comment = "tool ghost (DESIGN-D.md 2.1): reserved by a reserve step, not consumed by its action yet")
+            if (gen) w.line("field gGen: Bool", Source.Generated(FACT_MI_GEN), comment = "tool ghost (G1): the generator returned this value to this module")
             w.put("\n")
         }
         w.comment("---- ${cls.name}, flattened (sidecar: class ${cls.name}) ----")
@@ -460,7 +485,7 @@ private class Emitter(
             val index = stype(ghost.index.text)
             w.line("define GHOST_PERMS (", Source.Generated("GHOST_PERMS"))
             w.line("forall qt: $index :: { $g(qt) }", indent = 2)
-            w.line((ghost.fields.map { it.name.text } + listOfNotNull("gPend".takeIf { pend })).joinToString(" && ") { "acc($g(qt).$it)" }, indent = 4)
+            w.line((ghost.fields.map { it.name.text } + listOfNotNull("gPend".takeIf { pend }, "gGen".takeIf { gen })).joinToString(" && ") { "acc($g(qt).$it)" }, indent = 4)
             w.line(")")
             w.put("\n")
         }
@@ -484,6 +509,7 @@ private class Emitter(
         w.put("\n")
         if (witnessFact) witnessDefine()
         if (pend) pendDefine()
+        if (gen) genDefine()
         setOnce.forEach { d ->
             val src = Source.Sidecar(d.pos, d.id.text)
             w.comment("---- Sidecar: set-once ${d.id.text}: ${d.map.text}. A mapped key keeps its value (every action, DESIGN-B.md 2.4) ----")
@@ -562,6 +588,20 @@ private class Emitter(
     /** `requires MI_PEND(S)` right after the WITNESS line, if the module has a reserve step (DESIGN-D.md 6.6 item 1). */
     private fun requiresPend() {
         if (pend) w.line("requires MI_PEND(S)", Source.Generated(FACT_MI_PEND), 2, FACT_MI_PEND)
+        if (gen) w.line("requires MI_GEN", Source.Generated(FACT_MI_GEN), 2, FACT_MI_GEN)
+    }
+
+    /**
+     * G1 MI_GEN: the generator never returns NULL, and every issued token came from the generator. So a value the
+     * generator returns now is not issued yet. Like MI_WITNESS it is outside MI: init ensures it, and every action
+     * requires and ensures it, proven with the body.
+     */
+    private fun genDefine() {
+        w.comment("Tool fact MI_GEN (G1): the generator never returned NULL, and it returned every issued token.")
+        w.line("define MI_GEN (", Source.Generated(FACT_MI_GEN))
+        w.line("!$g(NULL).gGen && forall qt: ${stype(ghost.index.text)} :: { $g(qt).$issued } $g(qt).$issued ==> $g(qt).gGen", indent = 2)
+        w.line(")")
+        w.put("\n")
     }
 
     /** HIST (DESIGN-v0.md 5.3 item 4): from the ghost field kinds, in declaration order. */
@@ -613,6 +653,7 @@ private class Emitter(
             w.line("ensures MI(S)", Source.Generated("MI"), 2)
             if (witnessFact) w.line("ensures MI_WITNESS(S)", Source.Generated(FACT_WITNESS), 2, "$FACT_WITNESS: no token is issued yet")
             if (pend) w.line("ensures MI_PEND(S)", Source.Generated(FACT_MI_PEND), 2, "$FACT_MI_PEND: no token is reserved yet")
+            if (gen) w.line("ensures MI_GEN", Source.Generated(FACT_MI_GEN), 2, "$FACT_MI_GEN: the generator returned nothing yet")
             if (contract != null) {
                 // No body: a cell assumes MI and an empty map. A counter's value is not stated (ContractOnly).
                 m.state.filterIsInstance<MapVar>().forEach { w.line("ensures S.${it.name} == ${initial(it)}", Source.Kotlin(it.pos), 2) }
@@ -629,7 +670,8 @@ private class Emitter(
             if (!b) {
                 w.comment("Ghost allocation: one record per ${ghost.index.text} value, none issued yet (trusted: an inhale).", 2)
                 val reserved = if (pend) " && !$g(qt).gPend" else ""
-                w.line("inhale GHOST_PERMS && (forall qt: ${stype(ghost.index.text)} :: { $g(qt) } !$g(qt).$issued$reserved)", Source.Generated("init inhale"), 2)
+                val generatedNone = if (gen) " && !$g(qt).gGen" else ""
+                w.line("inhale GHOST_PERMS && (forall qt: ${stype(ghost.index.text)} :: { $g(qt) } !$g(qt).$issued$reserved$generatedNone)", Source.Generated("init inhale"), 2)
             }
             w.put("}")
         }
@@ -664,24 +706,160 @@ private class Emitter(
             val returns = if (outs.isEmpty()) "" else " returns (${outs.joinToString()})"
             w.line("method ${op.name}($params)$returns")
             requires(a, op)
-            if (!reach) {
-                ensuresInvariant(a, op.name, op.reserve)
-                clauseNo = 0
-                if (!b) allowances(decl, op, op.name)
-                decl.items.filterIsInstance<EnsuresItem>().forEach { e ->
-                    clause(op.name, "ensures ${e.id.text}", e.pos) {
-                        w.put("  ensures ")
-                        sidecarExpr(e.expr, e.id.text)
-                        w.put("\n")
-                    }
-                }
-            }
+            if (!reach) ensures(a, op, decl, op.name)
             if (contract != null) return@method
             w.line("{")
             entryProbe(op.name, a.pos)
             if (b) SectionBody(a, op, exc, op.name).run() else Body(a, op.name).run(op)
             w.put("}")
         }
+    }
+
+    /**
+     * The ensures of the method [label] of operation [op]: the invariant and tool facts, the allowance clauses and the
+     * sidecar ensures of [decl].
+     */
+    private fun ensures(
+        a: Action,
+        op: Operation,
+        decl: OperationDecl,
+        label: String,
+    ) {
+        ensuresInvariant(a, label, op.reserve)
+        clauseNo = 0
+        if (!b) allowances(decl, op, op.name)
+        decl.items.filterIsInstance<EnsuresItem>().forEach { e ->
+            clause(op.name, "ensures ${e.id.text}", e.pos) {
+                w.put("  ensures ")
+                sidecarExpr(e.expr, e.id.text)
+                w.put("\n")
+            }
+        }
+    }
+
+    // ---- DESIGN-v0.md 2.15: the fast path ----
+
+    /**
+     * The method `fast_<op>` of the fast path [f] of [op]: the parameters, requires and result of the action method,
+     * plus the arbitrary read key and `done`. It changes no state. Each ensures of the action but MI_PERMS holds if
+     * the fast path returns: `ensures done ==> (...)`. In the reachability clone, the early return has a probe.
+     */
+    private fun fastPath(
+        op: Operation,
+        decl: OperationDecl,
+        f: Fast,
+    ) {
+        val a = op.action
+        val label = "${op.name} (fast path)"
+        w.comment("Fast path of ${op.name} ${at(f.pos)}: a linearizable get and a read of the entry, no state change (DESIGN-v0.md 2.15)")
+        f.readKey?.let { w.comment("  ${it.name}: the get reads another key than ${a.key.local.name}: arbitrary") }
+        method("fast_${op.name}", MethodKind.FAST, label, f.pos) {
+            val named = a.free.filter { it.sidecarName != null }
+            val params = (listOf("S: Ref") + (listOf(a.key.local) + named.map { it.local } + listOfNotNull(f.readKey)).map { "${it.name}: ${vtype(it.type)}" }).joinToString()
+            val outs = listOfNotNull(op.result?.let { "${it.name}: ${vtype(it.type)}" }, "done: Bool")
+            w.line("method fast_${op.name}($params) returns (${outs.joinToString()})")
+            requires(a, op)
+            if (!reach) guarded { ensures(a, op, decl, label) }
+            w.line("{")
+            w.line("done := false", Source.Kotlin(f.pos), 2)
+            val read = (f.body.walk().flatMap { it.exprs() }.flatMap { it.walk() }).filterIsInstance<Var>().map { it.local }.toSet()
+            a.free.filter { it.sidecarName == null && it.local in read }.forEach { fv ->
+                w.line("var ${fv.local.name}: ${vtype(fv.local.type)}", Source.Kotlin(fv.local.pos), 2, "unnamed free value: arbitrary")
+            }
+            val g = f.get
+            val k = expr(g.key)
+            w.line("var ${g.v.name}: Ref := has(S, $k) ? S.${map.name}[$k] : null", Source.Kotlin(g.pos), 2, "${g.map.kotlin}.get ${at(g.pos)}: linearizable (T1)")
+            fastStmts(f.body, op, label, 2)
+            w.put("}")
+        }
+    }
+
+    /** The statements of a fast path: the null test, the field read, and the early return that sets `done`. */
+    private fun fastStmts(
+        list: List<Stmt>,
+        op: Operation,
+        label: String,
+        indent: Int,
+    ) {
+        for (s in list) {
+            val src = Source.Kotlin(s.pos)
+            when (s) {
+                is Let -> w.line("var ${s.v.name}: ${vtype(s.v.type)} := ${expr(s.e)}", src, indent, "volatile read (T2)")
+                is If -> {
+                    w.line("if (${expr(s.cond)}) {", src, indent)
+                    fastStmts(s.then, op, label, indent + 2)
+                    w.line("}", indent = indent)
+                }
+                is Return -> {
+                    branchProbe(label, s.pos, "early return", indent, fast = true)
+                    s.e?.let { w.line("${op.result!!.name} := ${expr(it)}", src, indent) }
+                    w.line("done := true", src, indent, "early return ${at(s.pos)}")
+                }
+                else -> error("statement ${s::class.simpleName} at ${s.pos} in a fast path (W25)")
+            }
+        }
+    }
+
+    /**
+     * Writes what [body] writes, with each ensures but `ensures MI_PERMS(S)` as `ensures done ==> (...)`. The columns
+     * after the insertions move; a wrapper range from `done` to `)` maps to the clause's outermost source. The clauses
+     * that [body] records belong to the action method, so they are dropped.
+     */
+    private fun guarded(body: () -> Unit) {
+        val out = w
+        val scratch = VprWriter()
+        val clauseCount = clauses.size
+        w = scratch
+        try {
+            body()
+        } finally {
+            w = out
+        }
+        while (clauses.size > clauseCount) clauses.removeAt(clauses.size - 1)
+        check(w.col == 1) { "the guarded contract starts at a line start" }
+        val lines = scratch.text.removeSuffix("\n").split("\n")
+        val head = "  ensures "
+        val col = head.length + 1
+        val open = "done ==> ("
+        // Each clause: its first and last line, 1-based, and the column of its closing parenthesis.
+        val wrapped = mutableListOf<Triple<Int, Int, Int>>()
+        lines.forEachIndexed { i, l ->
+            if (!l.startsWith(head) || l == "${head}MI_PERMS(S)") return@forEachIndexed
+            var j = i
+            while (j + 1 < lines.size && !lines[j + 1].startsWith(head) && !lines[j + 1].startsWith("  //")) j++
+            val last = lines[j]
+            // The code ends where the last range on the line ends; a `//` comment after it stays outside.
+            val end = scratch.ranges.filter { it.range.endLine == j + 1 }.maxOfOrNull { it.range.endCol }?.takeIf { last.substring(it).startsWith("  // ") } ?: last.length
+            wrapped += Triple(i + 1, j + 1, end + 1)
+        }
+        fun shift(
+            line: Int,
+            c: Int,
+        ): Int {
+            var d = 0
+            for ((first, last, close) in wrapped) {
+                if (line == first && c >= col) d += open.length
+                if (line == last && c >= close) d += 1
+            }
+            return c + d
+        }
+        val text =
+            lines.mapIndexed { i, l ->
+                var t = l
+                wrapped.find { it.second == i + 1 }?.let { t = t.substring(0, it.third - 1) + ")" + t.substring(it.third - 1) }
+                if (wrapped.any { it.first == i + 1 }) t = t.substring(0, col - 1) + open + t.substring(col - 1)
+                t
+            }
+        val base = w.line - 1
+        val moved = scratch.ranges.map { m -> Mapped(VprRange(base + m.range.line, shift(m.range.line, m.range.col), base + m.range.endLine, shift(m.range.endLine, m.range.endCol)), m.source) }
+        val wrappers =
+            wrapped.map { (first, last, close) ->
+                val outer = scratch.ranges.filter { it.range.contains(first, col) }.minWithOrNull(compareBy<Mapped>({ it.range.line }, { it.range.col }).thenByDescending { it.range.endLine }.thenByDescending { it.range.endCol })
+                val source = outer?.source.let { if (it is Source.Sidecar) it.copy(expr = null) else it } ?: Source.Generated("fast path ensures")
+                Mapped(VprRange(base + first, col, base + last, close + if (first == last) open.length else 0), source)
+            }
+        w.put(text.joinToString("\n", postfix = "\n"))
+        w.ranges += moved + wrappers
     }
 
     /** The index of the next sidecar clause of the action method being written ([EmittedClause.index]). */
@@ -804,6 +982,7 @@ private class Emitter(
     private fun ensuresWitnessPend() {
         if (witnessFact) w.line("ensures MI_WITNESS(S)", Source.Generated(FACT_WITNESS), 2, "$FACT_WITNESS: a held backed token is carried by its key's entry")
         if (pend) w.line("ensures MI_PEND(S)", Source.Generated(FACT_MI_PEND), 2, FACT_MI_PEND)
+        if (gen) w.line("ensures MI_GEN", Source.Generated(FACT_MI_GEN), 2, FACT_MI_GEN)
     }
 
     /**
@@ -1063,9 +1242,10 @@ private class Emitter(
         pos: Pos,
         what: String,
         indent: Int,
+        fast: Boolean = false,
     ) {
         if (!reach) return
-        branches += BranchProbe(w.line, label, pos, what)
+        branches += BranchProbe(w.line, label, pos, what, fast)
         w.line("refute false", Source.Kotlin(pos), indent, "branch reachability: $what ${at(pos)}")
     }
 
@@ -1171,6 +1351,7 @@ private class Emitter(
                     s.cls.fields.forEach { f -> w.line("${s.v.name}.${f.name} := ${expr(s.init.getValue(f.name))}", src, indent) }
                 }
                 is Nondet -> nondet(s, indent)
+                is Generate -> generate(s, indent)
                 is If -> {
                     w.line("if (${expr(s.cond)}) {", src, indent)
                     probe(s.pos, "if-then", indent + 2)
@@ -1261,6 +1442,23 @@ private class Emitter(
             s: Nondet,
             indent: Int,
         ) = nondet(s, indent, named, ::declare)
+
+        /**
+         * G1: the signed contract says that no earlier call returned the value and that it is not null. Every value the
+         * generator returned to this module has gGen, so the value has no gGen yet. The call then sets it.
+         */
+        private fun generate(
+            s: Generate,
+            indent: Int,
+        ) {
+            if (!gen) fail(ghost.index.pos, "generator ${s.fn} at ${at(s.pos)} makes ${s.type.name}, but the ghost record ${g} is over ${ghost.index.text}: a generated type must be the index of the ghost record")
+            val v = s.v.name
+            val src = Source.Kotlin(s.pos)
+            declare(v)
+            w.line("var $v: ${vtype(s.v.type)}", src, indent, "${s.fn} ${at(s.pos)}: generated")
+            w.line("inhale $v != NULL && !$g($v).gGen", src, indent, "trusted (G1): no earlier call of ${s.fn} returned it")
+            w.line("$g($v).gGen := true", src, indent)
+        }
     }
 
     /** A named Nondet value is a method parameter; an unnamed one is an arbitrary local with its contract inhaled. */
@@ -1409,6 +1607,7 @@ private class Emitter(
                     w.line("${s.v.name}.gFor := ${a.key.local.name}", src, indent)
                 }
                 is RacyGet -> racyGet(s, indent)
+                is Generate -> fail(anchor, "an instance module has no ghost record, so it cannot use the generator ${s.fn} at ${at(s.pos)} (G1)")
                 is Return -> if (emits(s)) w.line("$res := ${expr(s.e!!)}", src, indent, "result ${at(s.pos)}")
                 is Raise -> if (exc) w.line("exc := true", src, indent, "raise ${at(s.pos)}") else w.comment("raise ${at(s.pos)}: the stray action ends", indent)
                 is New -> fail(anchor, "an instance module creates objects only with a `returns fresh` function (DESIGN-B.md 3.3 rule 4); new ${s.cls.name} at ${at(s.pos)}")

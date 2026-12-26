@@ -5,7 +5,9 @@ import kv.ReqShield
 import kv.cli.runCli
 import kv.emit.SUPPORT
 import kv.emit.Workspace
+import kv.lower.GenFixture
 import kv.sidecar.SidecarError
+import kv.sidecar.reviewFingerprint
 import kv.sidecar.sha16
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
@@ -145,6 +147,74 @@ class TrustedReviewTest {
             assertNull(outcome.compileMessages)
             assertEquals(emptyList(), outcome.errors, root.path)
         }
+    }
+
+    // ---- G1: the reviewed unit of a `= unique` generator holds the private top-level declarations it names ----
+
+    private var n = 0
+
+    private fun genErrors(f: kv.lower.LockFixture) = GenFixture.resolveErrors(f, File(dir, "g${n++}"))
+
+    @Test
+    fun `a generator's unit is its declaration, then the private top-level declarations it names, transitively`() {
+        // GenFixture.SHA covers nextToken, stripes and perThread, not unrelated and not the KDoc of perThread.
+        assertEquals(emptyList(), genErrors(GenFixture.lock()))
+    }
+
+    @Test
+    fun `an edit of a private declaration that the generator names through another one makes the review stale`() {
+        val stripes = GenFixture.PER_THREAD.replace("stripes.incrementAndGet()", "stripes.get()")
+        val e = genErrors(GenFixture.lock(gen = GenFixture.file(perThread = stripes))).single()
+        assertEquals("stale-review", e.code, e.toString())
+        val now = reviewFingerprint(listOf(GenFixture.FUN, GenFixture.STRIPES, stripes).joinToString("\n"))
+        assertTrue("sha256 \"${GenFixture.SHA}\"" in e.message && "now has sha256 \"$now\"" in e.message && "(stripes, perThread)" in e.message, e.message)
+        // stripes is named only by perThread: its own initializer counts too.
+        val init = genErrors(GenFixture.lock(gen = GenFixture.file(stripes = "private val stripes = AtomicLong(1)"))).single()
+        assertEquals("stale-review", init.code, init.toString())
+    }
+
+    @Test
+    fun `an edit of a private declaration that the generator does not name keeps the review`() {
+        assertEquals(emptyList(), genErrors(GenFixture.lock(gen = GenFixture.file(unrelated = "private val unrelated = AtomicLong(8)"))))
+    }
+
+    @Test
+    fun `a trusted fun without the unique role keeps its declaration as its unit`() {
+        val plain = "trusted fun fixture.nextToken()\n  returns t: Token\n  effects none\n  reviewed \"r\" sha256 \"${reviewFingerprint(GenFixture.FUN)}\""
+        assertEquals(emptyList(), genErrors(GenFixture.lock(body = "e", declaration = plain)))
+        // So the stripes edit does not make its review stale.
+        val edited = GenFixture.file(perThread = GenFixture.PER_THREAD.replace("incrementAndGet", "get"))
+        assertEquals(emptyList(), genErrors(GenFixture.lock(body = "e", gen = edited, declaration = plain)))
+    }
+
+    @Test
+    fun `a generator that names a top-level var that is not private is unique-closure`() {
+        val open = genErrors(GenFixture.lock(gen = GenFixture.file(stripes = "var stripes = AtomicLong(0)"))).single()
+        assertEquals("unique-closure", open.code, open.toString())
+        assertTrue("names the top-level propert(ies) stripes, which are not private and not const" in open.message && "Gen.kt:" in open.message, open.message)
+        // A public val can point to a mutable object that code outside the review changes, for example stripes.set(0).
+        val publicVal = genErrors(GenFixture.lock(gen = GenFixture.file(stripes = "val stripes = AtomicLong(0)"))).single()
+        assertEquals("unique-closure", publicVal.code, publicVal.toString())
+        // A public const holds no state: no error, and it is outside the unit.
+        val withConst = GenFixture.FUN.replace("\${++t[1]}", "\${++t[1] + BASE}")
+        val constSha = reviewFingerprint(listOf(withConst, GenFixture.STRIPES, GenFixture.PER_THREAD).joinToString("\n"))
+        val constFile = GenFixture.file(unrelated = "const val BASE = 1L", function = withConst)
+        assertEquals(emptyList(), genErrors(GenFixture.lock(gen = constFile, declaration = GenFixture.trusted(constSha))))
+        // A private var is part of the unit.
+        val own = "private var stripes = AtomicLong(0)"
+        val sha = reviewFingerprint(listOf(GenFixture.FUN, own, GenFixture.PER_THREAD).joinToString("\n"))
+        assertEquals(emptyList(), genErrors(GenFixture.lock(gen = GenFixture.file(stripes = own), declaration = GenFixture.trusted(sha))))
+    }
+
+    @Test
+    fun `a function that is not private is outside the unit, with the declarations that only it names`() {
+        val fn = "fun nextToken(): String {\n    val t = perThread.get()\n    return helper(t)\n}"
+        val helper = "fun helper(t: LongArray): String = \"local-\${t[0]}-\${++t[1]}\" + hidden"
+        val sha = reviewFingerprint(listOf(fn, GenFixture.STRIPES, GenFixture.PER_THREAD).joinToString("\n"))
+        fun lock(hidden: String) = GenFixture.lock(gen = GenFixture.file(unrelated = "$helper\n\n$hidden", function = fn), declaration = GenFixture.trusted(sha))
+        assertEquals(emptyList(), genErrors(lock("private val hidden = \"\"")))
+        // The review does not cover helper, so an edit of what helper names keeps it (README: known limits).
+        assertEquals(emptyList(), genErrors(lock("private val hidden = \"x\"")))
     }
 
     private fun kv(args: List<String>): Triple<Int, String, String> {

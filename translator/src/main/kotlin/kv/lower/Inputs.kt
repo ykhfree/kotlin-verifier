@@ -1,5 +1,6 @@
 package kv.lower
 
+import kv.kvir.Action
 import kv.kvir.Disposition
 import kv.kvir.Return
 import kv.kvir.RunAction
@@ -42,15 +43,20 @@ internal fun checkInputs(
             Unsupported("input $name", "its value comes from code outside the action that the model does not translate ($list); an unmodeled part may break what the proof relies on (DESIGN-v0.md 5.8)", ctx.posOf(from))
         }
     if (problems.isEmpty()) return l
-    val a = l.action
-    val before = a.status as? Status.Unsupported
-    // An unsupported action's body is its Unsupported statements (W12).
-    val body = if (before != null) a.body + problems else problems
-    val diagnostics = before?.diagnostics.orEmpty() + problems.map { unsupportedDiagnostic(it, a.id) }
-    val action = a.copy(body = body, status = Status.Unsupported(diagnostics), value = null, out = null)
     // As for any unsupported action, the section keeps the plain shape and the result is dropped (W12).
-    return Lowered(action, l.cells, null, listOf(RunAction(a.pos), Return(null, a.pos)), l.freeSources, l.cellSymbols, l.helpers, l.inputs, l.reserve)
+    return Lowered(l.action.withProblems(problems), l.cells, null, plainSection(l.action), l.freeSources, l.cellSymbols, l.helpers, l.inputs, l.reserve)
 }
+
+/** This action, unsupported for [problems] too: its body is its Unsupported statements (W12). */
+internal fun Action.withProblems(problems: List<Unsupported>): Action {
+    val before = status as? Status.Unsupported
+    val body = if (before != null) body + problems else problems
+    val diagnostics = before?.diagnostics.orEmpty() + problems.map { unsupportedDiagnostic(it, id) }
+    return copy(body = body, status = Status.Unsupported(diagnostics), value = null, out = null)
+}
+
+/** The section of an unsupported action [a] (W12): run the action, return nothing. */
+internal fun plainSection(a: Action) = listOf(RunAction(a.pos), Return(null, a.pos))
 
 /**
  * The origin of a value: the FIR nodes its computation may run. A declaration's origin is the declaration (with its

@@ -43,6 +43,9 @@ fun parseCells(
     text: String,
 ): List<CellDecl> = SidecarParser(file, text).cells()
 
+/** The roles of `trusted fun KSIG = ROLE`. */
+private val ROLES = setOf("clock", "key", "unique")
+
 /** The clause keywords of a `trusted` declaration (DESIGN-v0.md 4.2, DESIGN-B.md 5.1, DESIGN-E 6.2). */
 private val TRUSTED_CLAUSES = setOf("returns", "ghost", "ensures", "effects", "reviewed", "throws", "creates", "consumes")
 
@@ -152,6 +155,19 @@ private class SidecarParser(
         val start = i
         val got = name("'$word'")
         if (got.text != word) fail(start, "expected '$word', found '${got.text}'")
+    }
+
+    /** The `.` right after the word `this`. */
+    private fun dotAfterThis() {
+        if (!at(".")) fail(i, "expected 'this.PROPERTY'")
+        i++
+    }
+
+    /** `this.NAME`: the name of a property of the object. */
+    private fun thisProperty(): Name {
+        keyword("this")
+        dotAfterThis()
+        return name("a property name")
     }
 
     private fun expect(s: String) {
@@ -380,6 +396,16 @@ private class SidecarParser(
                 AssumeDecl(id, n, pos, note, sha, at, unit, sources)
             }
             "trusted" -> trusted(start, pos)
+            // DESIGN-v0.md 4.2 "key part": `key part this.P prefix-free`, signed like a trusted fun.
+            "key" -> {
+                keyword("part")
+                val property = thisProperty()
+                val claim = hyphenated("'prefix-free'")
+                if (claim.text != "prefix-free") fail(i - claim.text.length, "expected 'prefix-free', found '${claim.text}'")
+                val contract = text.substring(start, i)
+                val (note, sha, at) = topReview()
+                KeyPartDecl(property, pos, note, sha, at, contract)
+            }
             "ghost" -> {
                 keyword("record")
                 val n = name("a ghost record name")
@@ -468,7 +494,7 @@ private class SidecarParser(
                     else -> fail(i - what.text.length, "expected 'intent' or 'vocabulary'")
                 }
             }
-            "reviewed" -> fail(start, "'reviewed' must follow a trusted fun, an invariant, a lemma, a probe, an assume, a set-once, a scope, an exclude or 'review vocabulary' without a note, or a clause of an operation")
+            "reviewed" -> fail(start, "'reviewed' must follow a trusted fun, a key part, an invariant, a lemma, a probe, an assume, a set-once, a scope, an exclude or 'review vocabulary' without a note, or a clause of an operation")
             else -> fail(start, "unknown declaration '$kw'")
         }
     }
@@ -524,15 +550,37 @@ private class SidecarParser(
                 expect(")")
             }
         }
+        // `reads this.P {, this.P}` names the key parts a key function reads (DESIGN-v0.md 4.2 "key part").
+        val reads = mutableListOf<Name>()
+        if (!value && peekWord() == "reads") {
+            name()
+            do {
+                reads += thisProperty()
+            } while (accept(","))
+        }
         // `= clock` is a clock function, `= key [NAME]` a key function; NAME is on the same line, because the next word
-        // on a new line starts a clause or a declaration.
-        val role = if (!value && accept("=")) name("'clock' or 'key'").also { if (it.text != "clock" && it.text != "key") fail(i - it.text.length, "expected 'clock' or 'key', found '${it.text}'") }.text else null
+        // on a new line starts a clause or a declaration. `= unique TYPE` is a generator (G1).
+        val role =
+            if (!value && accept("=")) {
+                name("'clock', 'key' or 'unique'").also { if (it.text !in ROLES) fail(i - it.text.length, "expected 'clock', 'key' or 'unique', found '${it.text}'") }.text
+            } else {
+                null
+            }
         val clock = role == "clock"
         var alias: Name? = null
         if (role == "key") {
             skipInlineWs()
             if (!eof() && isNameStart(text[i]) && peekWord() !in TRUSTED_CLAUSES) alias = name()
         }
+        // The type of `= unique TYPE` is on the same line, so that a clause on the next line is no type name.
+        val unique =
+            if (role == "unique") {
+                skipInlineWs()
+                if (eof() || !isNameStart(text[i])) fail(i, "expected a type name after 'unique', on the same line")
+                name()
+            } else {
+                null
+            }
         val returns = mutableListOf<Typed>()
         val ghosts = mutableListOf<Typed>()
         val ensures = mutableListOf<Vexpr>()
@@ -624,7 +672,7 @@ private class SidecarParser(
             fn, params, clock, returns, ghosts, ensures, effectsNone, reviewed, pos, fresh, throws, sha, reviewPos,
             named.takeIf { it.any { p -> p != null } } ?: emptyList(), kind, creates, consumes, throwKinds,
             contract = text.substring(start, i).let { if (reviewSpan.isEmpty()) it else it.removeRange(reviewSpan.first - start, reviewSpan.last + 1 - start) },
-            key = role == "key", alias = alias,
+            key = role == "key", alias = alias, reads = reads, unique = unique,
         )
     }
 
@@ -733,16 +781,16 @@ private class SidecarParser(
                     expect("=")
                     val srcStart = i
                     val source =
-                        when (name("'local', 'param', 'this.' or 'call'").text) {
+                        when (name("'local', 'param', 'this.', 'call' or 'read'").text) {
                             "local" -> FreeSource.Local(dotted("a Kotlin local name"))
                             "param" -> FreeSource.Param(dotted("a Kotlin parameter name"))
                             "call" -> FreeSource.Call(name("a trusted function name"))
+                            "read" -> FreeSource.Read(dotted("a Kotlin property name"))
                             "this" -> {
-                                if (!at(".")) fail(i, "expected 'this.PROPERTY'")
-                                i++
+                                dotAfterThis()
                                 FreeSource.This(dotted("a property name"))
                             }
-                            else -> fail(srcStart, "expected 'local', 'param', 'this.' or 'call'")
+                            else -> fail(srcStart, "expected 'local', 'param', 'this.', 'call' or 'read'")
                         }
                     items += FreeItem(names, source, itemPos, type)
                 }
@@ -815,7 +863,7 @@ private class SidecarParser(
         return OperationDecl(n, selector, items, pos)
     }
 
-    /** `param NAME`, `local` or `call FN(ARG {, ARG})` of a key clause. */
+    /** `param NAME`, `local` or `call FN(ATOM {, ATOM})` of a key clause; an atom is NAME or `this.P`. */
     private fun keySource(): KeySource {
         val word = name("'param', 'local' or 'call'")
         return when (word.text) {
@@ -824,9 +872,16 @@ private class SidecarParser(
             "call" -> {
                 val fn = name("a key function name")
                 expect("(")
-                val args = mutableListOf<Name>()
+                val args = mutableListOf<KeyArg>()
                 do {
-                    args += name("a Kotlin parameter name")
+                    val atom = name("a Kotlin parameter name or 'this.PROPERTY'")
+                    args +=
+                        if (atom.text == "this") {
+                            dotAfterThis()
+                            KeyArg.This(name("a property name"))
+                        } else {
+                            KeyArg.Param(atom)
+                        }
                 } while (accept(","))
                 expect(")")
                 KeySource.Call(fn, args)

@@ -188,6 +188,11 @@ enum class TrustedKind(
  *
  * `trusted fun KSIG = key [NAME]` (DESIGN-v0.md 4.2 "key"): [key] marks a function that computes a map key from its
  * arguments, and [alias] is the NAME a [KeySource.Call] uses instead of the function's own name.
+ * `trusted fun KSIG reads this.P {, this.P} = key [NAME]`: [reads] names the key parts ([KeyPartDecl]) that the key
+ * function reads besides its arguments, in order.
+ *
+ * `trusted fun KSIG = unique TYPE` (G1): [unique] is the opaque type of the values the function generates. Its signed
+ * contract is [UNIQUE_CONTRACT].
  */
 data class TrustedDecl(
     val fn: Name,
@@ -221,12 +226,18 @@ data class TrustedDecl(
     val contract: String,
     val key: Boolean = false,
     val alias: Name? = null,
+    val reads: List<Name> = emptyList(),
+    val unique: Name? = null,
 ) : Decl {
     val shortName: String get() = alias?.text ?: fn.text.substringAfterLast('.')
 
     /** The values a `free ... = call` item binds, in order: the named results, the ghost values, the throw flag. */
     val callValues: List<String> get() = (returns + ghosts).map { it.name.text } + listOfNotNull("throw flag".takeIf { throws })
 }
+
+/** The contract a person signs for a `= unique` generator (G1). The tool fixes the text; the sidecar cannot change it. */
+const val UNIQUE_CONTRACT =
+    "Each call returns a non-null String that no earlier call of this function returned in this JVM. The call changes no state that the model reads."
 
 data class GhostFieldDecl(
     val name: Name,
@@ -282,6 +293,11 @@ sealed interface FreeSource {
     ) : FreeSource
 
     data class Call(
+        override val name: Name,
+    ) : FreeSource
+
+    /** `read OWNER.PROP`: the one read of an outside property that the operation translates (DESIGN-v0.md 2.12 rule 8). */
+    data class Read(
         override val name: Name,
     ) : FreeSource
 }
@@ -373,11 +389,34 @@ sealed interface KeySource {
     /** `local`: a lambda parameter or the variable of a `for` loop. */
     data object Local : KeySource
 
-    /** `call FN(ARG, ...)`: a `trusted fun ... = key`, called with parameters of the operation's function. */
+    /**
+     * `call FN(ATOM, ...)`: a `trusted fun ... = key`. Its atoms are the key parts it [TrustedDecl.reads], then the
+     * atoms of each argument, in order.
+     */
     data class Call(
         val fn: Name,
-        val args: List<Name>,
+        val args: List<KeyArg>,
     ) : KeySource
+}
+
+/** An atom of a key clause: a parameter of the operation's function, or a key part of the operation's own object. */
+sealed interface KeyArg {
+    val name: Name
+    val text: String
+
+    /** `NAME`: a parameter. */
+    data class Param(
+        override val name: Name,
+    ) : KeyArg {
+        override val text: String get() = name.text
+    }
+
+    /** `this.P`: the key part P ([KeyPartDecl]). */
+    data class This(
+        override val name: Name,
+    ) : KeyArg {
+        override val text: String get() = "this.${name.text}"
+    }
 }
 
 /**
@@ -712,6 +751,21 @@ data class ExcludeDecl(
     val unit: String,
 ) : Decl
 
+/**
+ * `key part this.P prefix-free` (DESIGN-v0.md 4.2 "key part"): property P of the operations' class is an atom of the
+ * keys. A person signs that over all instances that share the module state, its values form a prefix-free set.
+ * [contract] is the declaration text without its `reviewed` clause; the note's fingerprint covers it, the property
+ * declaration and the constructors and init blocks that write P. [reviewPos] is the `reviewed` keyword.
+ */
+data class KeyPartDecl(
+    val property: Name,
+    override val pos: SPos,
+    val reviewed: String?,
+    val sha256: String?,
+    val reviewPos: SPos?,
+    val contract: String,
+) : Decl
+
 /** A parsed sidecar, includes resolved. [file] is the file the user named. */
 data class Sidecar(
     val file: String,
@@ -735,6 +789,10 @@ data class Sidecar(
     val obligations get() = decls.filterIsInstance<ObligationDecl>()
     val traces get() = decls.filterIsInstance<TraceDecl>()
     val assumes get() = decls.filterIsInstance<AssumeDecl>()
+    val keyParts get() = decls.filterIsInstance<KeyPartDecl>()
+
+    /** The types of the `= unique` generators (G1). */
+    val generated: Set<String> get() = trusted.mapNotNull { it.unique?.text }.toSet()
 
     /** True for a client module (DESIGN-E 6.1). */
     val client get() = modules.firstOrNull()?.client == true
@@ -776,7 +834,7 @@ private fun vocabularyItem(d: Decl): VocabularyItem? {
             is WitnessDecl -> "witness ${d.cls.text}.${d.field.text}" to d.unit
             is ModuleDecl, is SourceDecl, is IncludeDecl, is SetOnceDecl, is StateDecl, is UseDecl, is TrustedDecl,
             is OperationDecl, is PropertyDecl, is HoleDecl, is ProbeDecl, is AssumeDecl, is ReviewIntentDecl,
-            is ReviewVocabularyDecl, is ScopeDecl, is ExcludeDecl,
+            is ReviewVocabularyDecl, is ScopeDecl, is ExcludeDecl, is KeyPartDecl,
             -> return null
         }
     return VocabularyItem(name, unit, d.pos)
@@ -798,7 +856,7 @@ fun Sidecar.intentClauses(): List<Pair<String, IntentClause>> =
             is SetOnceDecl -> listOf("set-once ${d.id.text}" to d)
             is ModuleDecl, is SourceDecl, is IncludeDecl, is TypeDecl, is EnumDecl, is StateDecl, is ClassDecl, is UseDecl,
             is TrustedDecl, is GhostRecordDecl, is WitnessDecl, is ObligationDecl, is TraceDecl, is HoleDecl,
-            is ReviewIntentDecl, is ReviewVocabularyDecl, is ScopeDecl, is ExcludeDecl,
+            is ReviewIntentDecl, is ReviewVocabularyDecl, is ScopeDecl, is ExcludeDecl, is KeyPartDecl,
             -> emptyList()
         }
     }

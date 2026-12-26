@@ -128,7 +128,7 @@ internal class Audit(
     private fun construct(node: FirElement): Construct {
         var x: FirElement? = node
         while (x != null) {
-            (keyArgs[x] ?: access(x) ?: valueConstructor(x) ?: source(x) ?: cell(x) ?: structure(x) ?: trustedBody(x) ?: member(x))?.let { return it }
+            (keyArgs[x] ?: access(x) ?: valueConstructor(x) ?: generatorCall(x) ?: source(x) ?: cell(x) ?: structure(x) ?: trustedBody(x) ?: member(x))?.let { return it }
             x = index.parent(x)
         }
         return Construct(DispositionKind.NOT_MODELED, "file ${index.fileOf(node).name}", ctx.posOf(node))
@@ -141,6 +141,13 @@ internal class Audit(
         val inFresh = generateSequence(index.parent(x)) { index.parent(it) }.any { it is FirNamedFunction && it.symbol in freshFns }
         if (inFresh) return null
         return unsupported("a ${cls.name} constructor outside the body of a `returns fresh ${cls.name}` trusted function: P_once cannot count it (DESIGN-B.md 3.3 rule 4)", x)
+    }
+
+    /** G1: a call of a `= unique` generator outside every action. Only an action marks the value it returns. */
+    private fun generatorCall(x: FirElement): Construct? {
+        if (x !is FirFunctionCall) return null
+        val t = (ctx.calleeOf(x) as? FirNamedFunctionSymbol)?.let { ctx.trusted[it] }?.takeIf { it.unique != null } ?: return null
+        return unsupported("a call of the '= unique' generator ${t.shortName} outside an action: only an action marks the value it returns (G1)", x)
     }
 
     /** DESIGN-B.md 3.3 rule 5: the body of a trusted function, which a person reviewed and the tool does not translate. */

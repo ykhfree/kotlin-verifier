@@ -58,10 +58,11 @@ data class Mapped(
 )
 
 /**
- * The kinds of emitted methods; [RESERVE] is the reserve step of an operation (DESIGN-D.md 6.6). A client module
- * (DESIGN-E 6.6) has [ENTRY], [TASK] and [MODEL] (a trusted model without a body) methods.
+ * The kinds of emitted methods; [RESERVE] is the reserve step of an operation (DESIGN-D.md 6.6), [FAST] its fast
+ * path (DESIGN-v0.md 2.15). A client module (DESIGN-E 6.6) has [ENTRY], [TASK] and [MODEL] (a trusted model
+ * without a body) methods.
  */
-enum class MethodKind { ACTION, STRAY, INIT, LEMMA, PROBE, CELL, RESERVE, ENTRY, TASK, MODEL }
+enum class MethodKind { ACTION, STRAY, INIT, LEMMA, PROBE, CELL, RESERVE, ENTRY, TASK, MODEL, FAST }
 
 /**
  * One emitted Viper method. [label] is the name in reports (operation name, stray action id, `init`, `lemma P3c`,
@@ -77,13 +78,15 @@ data class EmittedMethod(
 
 /**
  * One `refute false` of the branch reachability program (DESIGN-v0.md 5.4 item 4, M9) at Viper line [line]: the
- * branch [what] of the Kotlin construct at [pos] in action [action].
+ * branch [what] of the Kotlin construct at [pos] in action [action]. [fast] marks the early return of a fast path
+ * (DESIGN-v0.md 2.15): if it is unreachable, the module is INCOMPLETE.
  */
 data class BranchProbe(
     val line: Int,
     val action: String,
     val pos: Pos,
     val what: String,
+    val fast: Boolean = false,
 )
 
 /**

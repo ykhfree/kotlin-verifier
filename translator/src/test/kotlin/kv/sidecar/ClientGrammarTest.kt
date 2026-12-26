@@ -217,6 +217,14 @@ class ClientGrammarTest {
     }
 
     @Test
+    fun `a unique generator is an error in a client sidecar`() {
+        val errors = check(ClientFixture.sidecar(extra = "type Token = opaque\ntrusted fun Gen.next() = unique Token\n"))
+        val decl = errors.filter { it.code == "client-decl" }
+        assertEquals(1, decl.size, errors.joinToString("\n"))
+        assertTrue("so no unique generator" in decl.single().message, decl.single().message)
+    }
+
+    @Test
     fun `object-module declarations are errors in a client sidecar and client ones in an object-module sidecar`() {
         val client = check(ClientFixture.sidecar(extra = "state m: Map<Key, Data> = table\nhole MI_INV \"\"\"\n  true\n\"\"\"\n"))
         assertEquals(listOf("client-decl", "client-decl"), codes(client), client.joinToString("\n"))
@@ -239,9 +247,12 @@ class ClientGrammarTest {
     }
 
     @Test
-    fun `a client operation has no issue rule and reads no call or local free value`() {
+    fun `a client operation has no issue rule and reads no call, local or read free value`() {
         val errors = check(ClientFixture.sidecar("free a = local x\nresult res"))
         assertEquals(listOf("client-item"), codes(errors), errors.joinToString("\n"))
+        // DESIGN-v0.md 2.12 rule 8: a named read belongs to an atomic action, which a client operation has not.
+        val read = check(ClientFixture.sidecar("free a = read Limits.max\nresult res"))
+        assertEquals(listOf("client-item"), codes(read), read.joinToString("\n"))
     }
 
     /** A `hole loop` declaration of [name] with body `true`. */

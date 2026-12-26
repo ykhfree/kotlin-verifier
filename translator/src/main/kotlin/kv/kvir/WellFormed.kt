@@ -52,7 +52,7 @@ internal fun Stmt.exprs(): List<Expr> =
         is FieldWrite -> listOf(obj, e)
         is ModelOp -> listOfNotNull((target as? FieldTarget)?.obj) + args
         is New -> init.values.toList()
-        is Nondet, is Unsupported, is RunAction, is Fresh, is Raise -> emptyList()
+        is Nondet, is Unsupported, is RunAction, is Fresh, is Generate, is Raise -> emptyList()
         is If -> listOf(cond)
         is Exit -> listOfNotNull((result as? ExitResult.Put)?.e)
         is RacyGet -> listOf(key)
@@ -134,6 +134,7 @@ private class WellFormedChecker(
             is New -> listOf(s.v)
             is Nondet -> s.outs
             is Fresh -> listOf(s.v)
+            is Generate -> listOf(s.v)
             is RacyGet -> listOf(s.v)
             else -> emptyList()
         }
@@ -155,6 +156,7 @@ private class WellFormedChecker(
         checkFresh()
         checkRacyGets()
         checkReserves()
+        checkFastPaths()
         for (op in m.operations) checkAction(op.action, op)
         for (a in m.strayActions) checkAction(a, null)
         return out
@@ -231,6 +233,11 @@ private class WellFormedChecker(
             op.reserve?.let {
                 pos("reserve step of ${op.name}", it.pos)
                 local(it.local)
+            }
+            op.fast?.let {
+                pos("fast path of ${op.name}", it.pos)
+                stmts(listOf(it.get) + it.body)
+                it.readKey?.let(::local)
             }
         }
         m.strayActions.forEach(::action)
@@ -379,6 +386,7 @@ private class WellFormedChecker(
                 is ModelOp -> s.out?.let { output(it, s.pos) }
                 is New -> decl(Binding(s.v, false, Kind.LOCAL))
                 is Fresh -> decl(Binding(s.v, false, Kind.LOCAL))
+                is Generate -> decl(Binding(s.v, false, Kind.LOCAL))
                 is RacyGet -> decl(Binding(s.v, false, Kind.LOCAL))
                 is RunAction -> run?.invoke(scope)
                 // Client statements (DESIGN-E 6.3) are checked by ClientWellFormed; no object or instance module has one.
@@ -509,6 +517,10 @@ private class WellFormedChecker(
                         local(s.v)
                         if (s.v.type != KType.RefT(s.cls.name, false)) report("W5", s.pos, "fresh ${s.v.name} must have type ${s.cls.name}")
                     }
+                    is Generate -> {
+                        local(s.v)
+                        if (s.v.type != s.type || s.type.nullable) report("W5", s.pos, "generate ${s.v.name} must have the non-null type ${s.type.name}")
+                    }
                     is RacyGet -> {
                         local(s.v)
                         assign(s.key, s.map.key, "key of the racy read ${s.v.name}")
@@ -597,7 +609,7 @@ private class WellFormedChecker(
                 val key = e.key.type
                 val token = e.token.type
                 if (key !is KType.Abs || types[key.name]?.template != null) report("W5", e.key.pos, "carried needs an opaque key, got $key")
-                if (token !is KType.Abs || types[token.name]?.template == null) report("W5", e.token.pos, "carried needs a template token, got $token")
+                if (token !is KType.Abs || types[token.name]?.token != true) report("W5", e.token.pos, "carried needs a template or generated token, got $token")
             }
             is Elvis -> if (!sameBase(e.a.type, e.b.type) || e.a.type !is KType.RefT) report("W5", e.pos, "?: needs two objects of one class, got ${e.a.type} and ${e.b.type}")
             is Ite -> {
@@ -698,7 +710,7 @@ private class WellFormedChecker(
         }
         val names = op.cells.map { it.local.name }.toSet()
         (a.body.walk() + op.body.walk()).forEach { s ->
-            val outs = if (s is ModelOp || s is Nondet || s is Fresh || s is RacyGet) outsOf(s) else emptyList()
+            val outs = if (s is ModelOp || s is Nondet || s is Fresh || s is Generate || s is RacyGet) outsOf(s) else emptyList()
             outs.filter { it.name in names }.forEach { report("W8", s.pos, "cell ${it.name} is written by ${s::class.simpleName}, not by Assign") }
         }
     }
@@ -864,7 +876,7 @@ private class WellFormedChecker(
             when (g) {
                 is EndIfNotCarried -> {
                     val t = g.witness.type
-                    val ok = witnessClass?.fields?.contains(g.witness) == true && g.witness.model == null && t is KType.Abs && types[t.name]?.template != null
+                    val ok = witnessClass?.fields?.contains(g.witness) == true && g.witness.model == null && t is KType.Abs && types[t.name]?.token == true
                     if (!ok) report("W11", g.pos, "witness ${g.witness.name} must be a plain token field of ${a.map.valueClass}")
                 }
                 is Issue -> {
@@ -993,6 +1005,16 @@ private class WellFormedChecker(
         if (counters.size > 1) report("W17", m.operations.firstNotNullOf { it.reserve }.pos, "the reserve steps use the counters $counters; v1 allows one counter for all of them")
     }
 
+    // ---- W25: a fast path (DESIGN-v0.md 2.15): its shape, and the racy field rule on every action of its map ----
+
+    private fun checkFastPaths() {
+        for (op in m.operations) {
+            val f = op.fast ?: continue
+            if (m.kind != ModuleKind.OBJECT || op.action.status !is Status.Supported) report("W25", f.pos, "fast path of ${op.name}: only a supported operation of an object module has one")
+            out += fastPathViolations(op, classes[op.action.map.valueClass], m.operations.map { it.action } + m.strayActions).map { it.copy(message = "fast path of ${op.name}: ${it.message}") }
+        }
+    }
+
     // ---- W14: every FIR node of the module file has exactly one disposition ----
 
     private fun checkLedger() {
@@ -1010,4 +1032,122 @@ private class WellFormedChecker(
         val missing = (0 until m.firNodeCount).filter { it !in ledger && it !in translated }
         if (missing.isNotEmpty()) report("W14", null, "${missing.size} FIR node(s) have no disposition: $missing")
     }
+}
+
+// ---- G3 (DESIGN-v0.md 2.15): rules of a fast path, shared by the lowering (which rejects) and W25 ----
+
+/** The field the fast path reads: the value of its one `let x := v.f`; null if it reads none. */
+internal val Fast.field: ObjField?
+    get() = body.walk().filterIsInstance<Let>().firstNotNullOfOrNull { l -> (l.e as? FieldRead)?.takeIf { (it.obj as? Var)?.local == get.v }?.field }
+
+/** The shape rule and W25 "racy field" for the fast path of [op] (DESIGN-v0.md 2.15); empty without a fast path. */
+internal fun fastPathViolations(
+    op: Operation,
+    valueClass: ObjClass?,
+    actions: List<Action>,
+): List<Violation> = fastShape(op, valueClass) + racyFields(op, actions)
+
+/**
+ * The shape rule (DESIGN-v0.md 2.15 items 1-5) on the KVIR of [op]'s fast path: one get of the action's map, with the
+ * action key or an arbitrary key; under the null test of its value, at most one read of one plain field of
+ * [valueClass]; then only `if (c) return L`, where c reads the field value, the action's free values and its key, and
+ * L is a literal; no reserve step in the operation.
+ */
+private fun fastShape(
+    op: Operation,
+    valueClass: ObjClass?,
+): List<Violation> {
+    val f = op.fast ?: return emptyList()
+    val a = op.action
+    val out = mutableListOf<Violation>()
+
+    fun bad(
+        pos: Pos,
+        message: String,
+    ) {
+        out += Violation("W25", message, pos)
+    }
+    if (op.reserve != null) bad(f.pos, "the operation also has a reserve step (item 5)")
+    val g = f.get
+    if (g.map != a.map || g.contains || g.contract) bad(g.pos, "the read is not one get of ${a.map.name}, the map of the action, without a contract (item 1)")
+    val key = (g.key as? Var)?.local
+    val keyOk = if (f.readKey == null) key == a.key.local else key == f.readKey && f.readKey.type == a.map.key
+    if (!keyOk) bad(g.pos, "the get reads neither the action key ${a.key.local.name} nor an arbitrary ${a.map.key.name} of the fast path")
+    val test = f.body.singleOrNull() as? If
+    val nullTest = test?.cond as? Cmp
+    if (test == null || test.els.isNotEmpty() || nullTest?.op != CmpOp.NE || (nullTest.a as? Var)?.local != g.v || nullTest.b !is NullLit) {
+        bad(f.pos, "the fast path is not one null test `if (${g.v.name} != null)` of the read value (item 2)")
+        return out
+    }
+    var rest = test.then
+    val read = (rest.firstOrNull() as? Let)?.takeIf { f.field != null && it.e is FieldRead }
+    if (read != null) {
+        rest = rest.drop(1)
+        val field = f.field!!
+        if (field.model != null || valueClass?.fields?.contains(field) != true) bad(read.pos, "${field.name} is not a plain field of ${a.map.valueClass} (item 2)")
+    }
+    val leaf = rest.singleOrNull() as? If
+    val ret = leaf?.then?.singleOrNull() as? Return
+    if (leaf == null || ret == null || leaf.els.isNotEmpty()) {
+        bad(f.pos, "after the null test and the field read, the fast path holds ${rest.map { it::class.simpleName }}, not only `if (c) return L` (items 3, 4)")
+        return out
+    }
+    val e = ret.e
+    if (e != null && e !is IntLit && e !is BoolLit && e !is NullLit) bad(ret.pos, "the taken branch returns ${e::class.simpleName}, not a literal (item 4)")
+    val allowed = setOfNotNull(read?.v, a.key.local) + a.free.map { it.local }
+    for (x in leaf.cond.walk()) {
+        if (x is FieldRead) bad(x.pos, "the condition reads ${x.field.name} itself; the fast path reads at most one field, once, into a local (item 2)")
+        if (x is Var && x.local !in allowed) bad(x.pos, "the condition reads ${x.local.name}, which is neither the field value nor a free value of the action (item 3)")
+    }
+    return out
+}
+
+/**
+ * W25 "racy field" (DESIGN-v0.md 2.15) for the field that [op]'s fast path reads: on each path of each supported
+ * action of [actions] on the same map, at most one write of the field to an object the action did not create, and
+ * only on a path that keeps the entry; and a field that an action writes is @Volatile.
+ */
+private fun racyFields(
+    op: Operation,
+    actions: List<Action>,
+): List<Violation> {
+    val f = op.fast ?: return emptyList()
+    val field = f.field ?: return emptyList()
+    val out = linkedSetOf<Violation>()
+    for (a in actions.filter { it.map == f.get.map && it.status is Status.Supported }) {
+        val created = a.body.walk().mapNotNull { (it as? New)?.v ?: (it as? Fresh)?.v }.toSet()
+        for ((writes, end) in paths(a.body, emptyList())) {
+            val ws = writes.filter { it.field == field && (it.obj as? Var)?.local !in created }
+            val where = ws.joinToString { "${it.pos.line}:${it.pos.col}" }
+            val at = ws.firstOrNull()?.pos ?: continue
+            if (ws.size > 1) out += Violation("W25", "action ${a.id} writes ${field.name} ${ws.size} times on one path ($where)", at)
+            if ((end as? Exit)?.result != ExitResult.Keep) out += Violation("W25", "action ${a.id} writes ${field.name} ($where) on a path that does not keep the entry", at)
+            if (!field.volatile) out += Violation("W25", "action ${a.id} writes ${field.name} ($where), which is not @Volatile", at)
+        }
+    }
+    return out.toList()
+}
+
+/** Each path of [block] after [before]: the field writes on it, and the Exit or Raise that ends it (null if none). */
+private fun paths(
+    block: List<Stmt>,
+    before: List<FieldWrite>,
+): List<Pair<List<FieldWrite>, Stmt?>> {
+    var open = listOf(before)
+    val ended = mutableListOf<Pair<List<FieldWrite>, Stmt?>>()
+    for (s in block) {
+        open =
+            open.flatMap { p ->
+                when (s) {
+                    is FieldWrite -> listOf(p + s)
+                    is If -> (paths(s.then, p) + paths(s.els, p)).let { r -> ended += r.filter { it.second != null }; r.filter { it.second == null }.map { it.first } }
+                    is Exit, is Raise -> {
+                        ended += p to s
+                        emptyList()
+                    }
+                    else -> listOf(p)
+                }
+            }
+    }
+    return ended + open.map { it to null }
 }

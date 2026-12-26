@@ -72,7 +72,7 @@ internal class ClientChecks(
         val l1 =
             s.states.map { it.pos to "state" } + s.ghosts.map { it.pos to "ghost record" } + s.witnesses.map { it.pos to "witness" } +
                 s.setOnce.map { it.pos to "set-once" } + s.properties.map { it.pos to it.kind.name.lowercase() } + s.probes.map { it.pos to "probe" } +
-                s.holes.filter { it.loop == null }.map { it.pos to "hole MI_INV" }
+                s.holes.filter { it.loop == null }.map { it.pos to "hole MI_INV" } + s.keyParts.map { it.pos to "key part" }
         l1.forEach { (pos, what) -> err(pos, "client-decl", "a client module has no module state, so no $what (DESIGN-E 6.1)") }
     }
 
@@ -92,6 +92,7 @@ internal class ClientChecks(
         val params = t.named.filterNotNull().map { it.name.text }
         val results = t.returns.map { it.name.text }
         if (t.key) err(t.pos, "client-decl", "$what: a client module has no map, so no key function")
+        if (t.unique != null) err(t.pos, "client-decl", "$what: a client module has no token protocol, so no unique generator")
         for ((kind, use) in listOfNotNull(t.creates?.let { "creates" to it }, t.consumes?.let { "consumes" to it })) {
             obligation(use.obligation, use.args.size, "$kind of $what")
             use.args.filter { it.text !in params + results }.forEach {
@@ -163,7 +164,7 @@ internal class ClientChecks(
                 is KeyItem -> err(item.pos, "client-item", "a client operation has no atomic action, so no key clause")
                 is IssueItem, is AllowanceItem -> err(item.pos, "client-item", "a client operation has no ghost record, so no issue rule or allowance clause (DESIGN-E 6.2)")
                 is FreeItem ->
-                    if (item.source is FreeSource.Call || item.source is FreeSource.Local) {
+                    if (item.source !is FreeSource.Param && item.source !is FreeSource.This) {
                         err(item.pos, "client-item", "a client operation reads its free values from a parameter or from 'this.' properties (DESIGN-E 3.6)")
                     }
                 is GuardItem -> {

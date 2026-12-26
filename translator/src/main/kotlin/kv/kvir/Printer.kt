@@ -86,7 +86,7 @@ private class KvirPrinter(
 
     fun printOperation(op: Operation): String {
         operation(op)
-        val ids = ((op.body.walk() + op.action.body.walk()).flatMap { s -> s.exprs().flatMap { it.walk() }.filterIsInstance<Arith>().mapNotNull { it.assumption } + listOfNotNull((s as? ModelOp)?.assumption) } + listOfNotNull(op.reserve?.assumption)).toSet()
+        val ids = ((op.body.walk() + op.action.body.walk() + op.fast?.body.orEmpty().walk()).flatMap { s -> s.exprs().flatMap { it.walk() }.filterIsInstance<Arith>().mapNotNull { it.assumption } + listOfNotNull((s as? ModelOp)?.assumption) } + listOfNotNull(op.reserve?.assumption)).toSet()
         val used = m.diagnostics.filter { it.id in ids }
         if (used.isNotEmpty()) line(0, "assumptions")
         used.forEach { line(1, "${it.id} ${it.kind} ${it.message}", it.pos) }
@@ -165,6 +165,11 @@ private class KvirPrinter(
             line(1, "reserve ${decl(r.local)} := $value${r.assumption?.let { " [ASSUME $it]" } ?: ""}", r.pos)
             line(2, "translates FIR nodes ${ranges(r.translated)}")
         }
+        op.fast?.let { f ->
+            // G3 (DESIGN-v0.md 2.15): the fast path runs before the action, outside it, and may end the operation.
+            line(1, "fast path${f.readKey?.let { k -> ", arbitrary read key ${decl(k)}" } ?: ""}", f.pos)
+            (listOf(f.get) + f.body).forEach { stmt(2, it) }
+        }
         op.cells.forEach { line(1, "cell   ${decl(it.local)} := ${expr(it.init)}", it.pos) }
         val returned = op.returnedValue
         val result = op.result
@@ -232,6 +237,7 @@ private class KvirPrinter(
             is RacyRead -> "racy read ${at(o.pos)}"
             is Computed -> "computed ${at(o.pos)}"
             is Reservation -> "reserved ${at(o.pos)}"
+            is OutsideRead -> "outside read ${o.property} ${at(o.pos)}"
         }
 
     private fun stmt(
@@ -281,6 +287,7 @@ private class KvirPrinter(
             is Unsupported -> line(indent, "unsupported ${s.what}: ${s.reason}", s.pos)
             is RunAction -> line(indent, "run action ${running?.id ?: "?"}", s.pos)
             is Fresh -> line(indent, "fresh ${decl(s.v)} := ${s.fn}", s.pos)
+            is Generate -> line(indent, "generate ${decl(s.v)} := ${s.fn}", s.pos)
             is RacyGet -> {
                 val call = if (s.contains) "containsKey" else "get"
                 line(indent, "racy ${decl(s.v)} := ${s.map.kotlin}.$call(${expr(s.key)})${if (s.contract) " [set-once contract]" else ""}", s.pos)

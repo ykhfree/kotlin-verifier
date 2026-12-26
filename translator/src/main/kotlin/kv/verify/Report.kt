@@ -29,6 +29,7 @@ import kv.sidecar.SPos
 import kv.sidecar.Sidecar
 import kv.sidecar.SidecarError
 import kv.sidecar.SidecarException
+import kv.sidecar.UNIQUE_CONTRACT
 import kv.sidecar.intentClauses
 import java.io.File
 import java.util.concurrent.Callable
@@ -130,8 +131,11 @@ data class Report(
     val tools: String? = null,
 )
 
-/** The rows with an action's verdict and sub-status: actions, stray actions and reserve steps (DESIGN-D.md 6.7). */
-private val ACTIONS = setOf(MethodKind.ACTION, MethodKind.STRAY, MethodKind.RESERVE)
+/**
+ * The rows with an action's verdict and sub-status: actions, stray actions, reserve steps (DESIGN-D.md 6.7) and fast
+ * paths (DESIGN-v0.md 2.15).
+ */
+private val ACTIONS = setOf(MethodKind.ACTION, MethodKind.STRAY, MethodKind.RESERVE, MethodKind.FAST)
 
 private val HOLE_ID = Regex("""MI_INV_\d+""")
 
@@ -232,9 +236,19 @@ fun buildReport(
  * Adds the branch reachability check [reach]. Contradictory preconditions prove every postcondition, so the PROVEN row
  * of a vacuous action becomes ERROR. If a failure already made the module FAILED, it stays FAILED. Otherwise the module
  * is ERROR, and no row may read PROVEN, as in [buildReport]: lemmas and reserve steps assume the same MI.
- * If the check has no answer, the proofs may be vacuous, so a PROVEN module becomes INCOMPLETE.
+ * If the check has no answer, the proofs may be vacuous, so a PROVEN module becomes INCOMPLETE. A fast path whose
+ * early return is unreachable proves nothing about the early return (DESIGN-v0.md 2.15): its row is UNSUPPORTED, and
+ * a PROVEN module becomes INCOMPLETE.
  */
 fun Report.withReachability(reach: Reachability): Report {
+    val deadFast = reach.unreachable.filter { it.fast }.map { it.action }.toSet()
+    if (deadFast.isEmpty()) return withVacuity(reach)
+    val rows = rows.map { if (it.kind == MethodKind.FAST && it.label in deadFast && it.verdict == Verdict.PROVEN) it.copy(verdict = Verdict.UNSUPPORTED, note = DEAD_FAST) else it }
+    return copy(rows = rows, verdict = if (verdict == ModuleVerdict.PROVEN) ModuleVerdict.INCOMPLETE else verdict).withVacuity(reach)
+}
+
+/** The vacuity part of [withReachability]. */
+private fun Report.withVacuity(reach: Reachability): Report {
     if (reach.vacuous.isEmpty()) {
         val unanswered = reach.notChecked != null && verdict == ModuleVerdict.PROVEN
         return copy(reach = reach, verdict = if (unanswered) ModuleVerdict.INCOMPLETE else verdict)
@@ -253,6 +267,8 @@ fun Report.withReachability(reach: Reachability): Report {
     val reason = "the preconditions of ${reach.vacuous.joinToString()} contradict each other"
     return copy(rows = checked, reach = reach, verdict = ModuleVerdict.ERROR, error = error ?: reason)
 }
+
+private const val DEAD_FAST = "the early return of the fast path is unreachable, so the fast path proves nothing (DESIGN-v0.md 2.15)"
 
 private const val VACUOUS = "its preconditions (MI and the trusted contracts) contradict each other, so its proof is vacuous"
 
@@ -353,14 +369,21 @@ fun Report.render(): String {
         line("  Reserve steps (DESIGN-D.md 2.1, one atomic counter step before the action): " + steps.joinToString { (op, r) -> "$op: ${r.local.name} <- ${r.kotlin} ${r.pos.line}:${r.pos.col}" })
     }
     line("  Trusted models: ${sidecar.uses.joinToString { it.model.text }}")
+    if (module.operations.any { it.fast != null }) {
+        line("  Fast path (DESIGN-v0.md 2.15): T1 a ConcurrentHashMap get is linearizable (ConcurrentHashMap.java:87-89, JDK 21); T2 a read of a @Volatile field sees the last write before it in the synchronization order (JLS 17.4.4, 17.7); the argument that the fast path's early return is an early return of the action is in DESIGN-v0.md 2.15, not checked by Silicon")
+    }
     line("  Trusted project functions: " + sidecar.trusted.joinToString { "${it.shortName} (reviewed: ${it.reviewed})" }.ifEmpty { "none" })
     keyAssumptions(sidecar).forEach { line("  $it") }
+    sidecar.trusted.filter { it.unique != null }.forEach {
+        line("  Generator ${it.shortName} (${it.fn.text}) = unique ${it.unique!!.text}: a person read the contract \"$UNIQUE_CONTRACT\"; the review covers its body and the private top-level declarations of its file that it names, transitively, not other code it calls; at each call in an action the proof assumes a non-null value that no earlier call returned to this module (G1)")
+    }
     if (module.kind == ModuleKind.INSTANCE) {
         instanceAssumptions().forEach { line("  $it") }
         line("  Init: the map is empty and no object is created, as after the constructor's initializer")
     } else {
         val reserved = if (module.operations.any { it.reserve != null && it.action.status == Status.Supported }) " or reserved" else ""
-        line("  Init: the ghost records are allocated by an inhale with no record issued$reserved (trusted)")
+        val generated = if (sidecar.trusted.any { t -> t.unique?.text == sidecar.ghosts.singleOrNull()?.index?.text }) " or generated" else ""
+        line("  Init: the ghost records are allocated by an inhale with no record issued$reserved$generated (trusted)")
     }
     line("  Keys: each action is proven for one key; compute is atomic per key and calls its function once, and an action on another key shares only atomic counters with it (DESIGN-v0.md appendix B 1-2)")
     module.types.filter { "\${Long}" in it.template.orEmpty() }.forEach { line("  Token template: ${it.name} \"${it.template}\" gives different strings for different counter values (DESIGN-v0.md appendix B 5)") }
@@ -388,14 +411,18 @@ fun Report.render(): String {
     module.diagnostics.filter { it.kind == DiagnosticKind.INFO && it.message.startsWith(NOT_RESERVE) }.takeIf { it.isNotEmpty() }?.let { ds ->
         line("Counter operations outside an action: " + ds.joinToString("; ") { "${at(it.pos)}: ${it.message}" })
     }
+    // DESIGN-B.md 5.3 rule 6 and DESIGN-v0.md 2.12 rule 8: a free parameter that the code does not use.
+    module.diagnostics.filter { it.kind == DiagnosticKind.INFO && !it.message.startsWith(NOT_RESERVE) }.forEach { line("INFO ${at(it.pos)}: ${it.message}") }
     reach?.let { r ->
-        val head = "Branch reachability (INFO, not part of any verdict; DESIGN-v0.md 5.4):"
+        // The early return of a fast path is the one probe that changes a verdict (DEAD_FAST).
+        val except = if (module.operations.any { it.fast != null }) " except the early return of a fast path (DESIGN-v0.md 2.15)" else ""
+        val head = "Branch reachability (INFO, not part of any verdict$except; DESIGN-v0.md 5.4):"
         if (r.notChecked != null) {
             line("$head not checked: ${r.notChecked}")
             if (r.vacuous.isEmpty()) line("Contradictory preconditions (ERROR if found; DESIGN-v0.md 5.4): not checked, for the same reason; a proof of this module may be vacuous")
         } else {
             line("$head ${r.probed} branch(es) probed, ${r.unreachable.size} unreachable")
-            r.unreachable.forEach { b -> line("  INFO unreachable branch: ${b.action} ${at(b.pos)} ${b.what}") }
+            r.unreachable.forEach { b -> line("  ${if (b.fast) "UNSUPPORTED unreachable fast-path return" else "INFO unreachable branch"}: ${b.action} ${at(b.pos)} ${b.what}") }
             r.note?.let { line("  note: $it") }
         }
     }
@@ -426,12 +453,17 @@ private fun origin(
 ): String = fv.origin.kind() + if (fv.sidecarName == null && !key && fv.origin !is Reservation) ", unnamed" else ""
 
 /**
- * What the proof takes for granted about the keys (DESIGN-v0.md 4.2 "key"): the frontend checks that the code uses the key
- * the sidecar names, and nothing here checks what that key is.
+ * What the proof takes for granted about the keys (DESIGN-v0.md 4.2 "key" and "key part"): the frontend checks that the
+ * code uses the key the sidecar names, and nothing here checks what that key is.
  */
 internal fun keyAssumptions(sidecar: Sidecar): List<String> =
     sidecar.trusted.filter { it.key }.map {
-        "Key function ${it.shortName} (${it.fn.text}): a person read that its result depends only on its arguments, and that two inputs share a key only where the spec wants one entry; the review covers its body, not the code and constants the body refers to, nor an override in a subclass"
+        val reads = it.reads.joinToString { p -> "this.${p.text}" }
+        val depends = if (reads.isEmpty()) "its arguments" else "its arguments and $reads"
+        val inputs = if (reads.isEmpty()) "" else ", when each key part takes values from its prefix-free set"
+        "Key function ${it.shortName} (${it.fn.text}): a person read that its result depends only on $depends, and that two inputs share a key only where the spec wants one entry$inputs; the review covers its body, not the code and constants the body refers to, nor an override in a subclass; the tool compares the body's reads of `this` with 'reads' only for a body that is one string template or concatenation"
+    } + sidecar.keyParts.map {
+        "Key part this.${it.property.text}: a person read that over all objects that share the module state, its values form a prefix-free set; the tool checks that only its initializer, and constructors and init blocks on `this`, write it; the review covers the property and those writers, not the code that calls the constructors; for a var, the proof assumes that each object is published safely"
     } + sidecar.operations.filter { it.key?.source is KeySource.Local }.map {
         "Key of ${it.name.text}: a lambda parameter or a loop variable; the tool does not check which keys the code visits"
     } + listOfNotNull(
@@ -491,11 +523,13 @@ fun specToReview(
                 "default contract MI${sidecar.setOnce.joinToString("") { " and ${it.id.text}" }} for stray ${s.joinToString { it.id }}"
             },
             // DESIGN-B.md 5.5 rule 1: the set-once declarations, and the fresh, throws and key claims of trusted functions.
+            // DESIGN-v0.md 4.2 "key part": the key parts.
             // Under `review intent` the intent part already lists them (DESIGN-C.md 10.14).
             sidecar.setOnce.takeIf { it.isNotEmpty() && !sidecar.reviewIntent }?.let { d -> "set-once ${d.joinToString { "${it.id.text}: ${it.map.text}" }}" },
-            sidecar.trusted.filter { it.fresh != null || it.throws || it.key }.takeIf { it.isNotEmpty() }?.let { ts ->
-                ts.joinToString("; ") { t -> "trusted ${t.shortName}: " + listOfNotNull("key function".takeIf { t.key }, t.fresh?.let { "returns fresh ${it.text}" }, "throws".takeIf { t.throws }, "effects none".takeIf { t.effectsNone }).joinToString(", ") }
+            sidecar.trusted.filter { it.fresh != null || it.throws || it.key || it.unique != null }.takeIf { it.isNotEmpty() }?.let { ts ->
+                ts.joinToString("; ") { t -> "trusted ${t.shortName}: " + listOfNotNull("key function".takeIf { t.key }, t.unique?.let { "unique ${it.text}" }, t.reads.takeIf { it.isNotEmpty() }?.let { r -> "reads " + r.joinToString { "this.${it.text}" } }, t.fresh?.let { "returns fresh ${it.text}" }, "throws".takeIf { t.throws }, "effects none".takeIf { t.effectsNone }).joinToString(", ") }
             },
+            sidecar.keyParts.takeIf { it.isNotEmpty() }?.let { ps -> ps.joinToString("; ") { "key part this.${it.property.text} prefix-free" } },
         )
     return (intent + others).filterNotNull().joinToString("; ").ifEmpty { "none" }
 }

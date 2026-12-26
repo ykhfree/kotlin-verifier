@@ -153,7 +153,7 @@ FIR이 보여 준 사실 (core-spring, 측정):
 ### 2.1 모듈 = Aspect 인스턴스
 
 1. sidecar `module`이 클래스(`...aspect.ReqShieldAspect`)를 가리키면 인스턴스 모듈이다. Viper의 `S`는 그 인스턴스(`this`)다.
-2. 모듈 상태는 sidecar `state`로 선언한 인스턴스 필드다. 필드는 `val`이고, 선언에서 `ConcurrentHashMap()`으로 초기화되어야 한다. `init`은 생성자의 그 초기화다 (`S.m := Map()`).
+2. 모듈 상태는 sidecar `state`로 선언한 인스턴스 필드다. 필드는 `val`이고, 선언에서 `ConcurrentHashMap()`으로 초기화되어야 한다. 크기 인자(`Int`, `Float`)만 준 생성자도 빈 map이다 (DESIGN-v0 2.11). `init`은 생성자의 그 초기화다 (`S.m := Map()`).
 3. FIR에서 모듈 상태 접근은 implicit receiver가 그 클래스에 묶인 노드다 (`dispatch-receiver: this (implicit) bound=class .../ReqShieldAspect`, 측정). v0의 companion 규칙(2.11.2)과 같은 방법이다.
 4. 선언하지 않은 인스턴스 property(`lockSupport`, `spelParser`, `beanFactory` 등)를 읽으면 자유 값이다. v0의 `InstanceVal`은 불변 property만 받았다. B는 `var`도 받는다.
    이유: action이 쓰지 않는 필드를 읽은 값은 그 타입의 임의 값으로 두어도 건전하다. action 안에서 그런 필드에 쓰면 v0대로 UNSUPPORTED다.

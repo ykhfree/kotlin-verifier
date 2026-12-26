@@ -1,0 +1,47 @@
+method fast_tryLock(S: Ref, k: Key, now: Int, timeout: Int, rej: Bool, limit: Int) returns (res: Int, done: Bool)
+  requires MI(S)
+  requires MI_WITNESS(S)  // tool fact WITNESS
+  requires rej ==> limit != 0  // trusted contract of rejectsNewEntry, reviewed in the sidecar
+  ensures MI_PERMS(S)
+  ensures done ==> (forall qk: Key :: { S.m[qk] } qk != k ==> (has(S, qk) == old(has(S, qk))) && (has(S, qk) ==> S.m[qk] == old(S.m[qk])))  // tool fact FRAME: the action changes the map only at its key
+  ensures done ==> (MI_OWN(S))
+  ensures done ==> (MI_WITNESS(S))  // tool fact WITNESS: a held backed token is carried by its key's entry
+  ensures done ==> (P2(S))
+  ensures done ==> (entry_lease(S))
+  ensures done ==> (entry_held(S))
+  ensures done ==> (MI_INV_1(S))
+  ensures done ==> (MI_INV_2(S))
+  ensures done ==> (MI_INV_3(S))
+  ensures done ==> (MI_INV_4(S))
+  ensures done ==> (MI_INV_5(S))
+  ensures done ==> (HIST)
+  ensures done ==> (forall qt: Int :: { tok(qt).gHeld } qt != NULL && old(carried(S, k, qt)) && !carried(S, k, qt) && qt != res ==> !tok(qt).gHeld)  // tool fact END: the acquisition of a token the entry no longer carries ended
+  ensures done ==> (forall qt: Int :: { tok(qt).gHeld } old(tok(qt).gHeld) && !old(carried(S, k, qt)) ==> tok(qt).gHeld)  // tool fact END: only the token the entry carried can end
+  ensures done ==> (res != NULL ==> !old(tok(res).gIssued) && tok(res).gIssued && tok(res).gKey == k && tok(res).gBacked == carried(S, k, res) && tok(res).gHeld && tok(res).gLease == now + timeout)  // tool fact ISSUE: the values of the issue rule
+  ensures done ==> (forall qt: Int :: { tok(qt).gIssued } !old(tok(qt).gIssued) && qt != res ==> !tok(qt).gIssued)  // tool fact ISSUE_ONLY: the action issues no token but its result
+  // ends_only_if P3a (sidecar, reviewed)
+  ensures done ==> (forall qt: Int :: { tok(qt).gHeld }
+    old(tok(qt).gIssued) && old(tok(qt).gBacked) && old(tok(qt).gHeld) && !tok(qt).gHeld ==>
+      (now > old(tok(qt).gLease) || (old(tok(qt).gLease) > 9223372036854775807 && now > 9223372036854775807)))
+  // unbacked_only_if P3b (sidecar, reviewed)
+  ensures done ==> (res != NULL && !tok(res).gBacked ==> (!old(has(S, k)) && rej && limit != 0))
+  ensures done ==> (res != NULL ==> !old(tok(res).gIssued) && tok(res).gIssued &&
+      tok(res).gKey == k && tok(res).gHeld && tok(res).gLease == now + timeout)
+  ensures done ==> (res != NULL && tok(res).gBacked ==> has(S, k) && S.m[k].token == res)
+  ensures done ==> (!old(has(S, k)) && !rej ==> res != NULL && tok(res).gBacked)
+  ensures done ==> (old(has(S, k)) && old(S.m[k].isHeld) && now <= old(S.m[k].expiresAt) ==> res == NULL)
+  ensures done ==> (!old(has(S, k)) && rej ==> res != NULL && !tok(res).gBacked && !has(S, k))
+  ensures done ==> (old(has(S, k)) && now > old(S.m[k].expiresAt) ==> res != NULL && tok(res).gBacked)
+  ensures done ==> (res == NULL ==> old(has(S, k)) && has(S, k) &&
+      S.m[k].token == old(S.m[k].token) && S.m[k].expiresAt == old(S.m[k].expiresAt))
+{
+  done := false
+  var v_170_9: Ref := has(S, k) ? S.m[k] : null  // lockMap.get @170:9: linearizable (T1)
+  if (v_170_9 != null) {
+    var expiresAt_170_48: Int := v_170_9.expiresAt  // volatile read (T2)
+    if (now <= expiresAt_170_48) {
+      res := NULL
+      done := true  // early return @170:62
+    }
+  }
+}

@@ -208,6 +208,7 @@ operation tryLock = fun KeyLocalLock.tryLock @145:5
 | W12 | `Unsupported` 노드가 하나라도 있는 action은 status가 Unsupported다. 그런 action은 출력하지 않고, 모듈 판정은 PROVEN이 될 수 없다. |
 | W13 | 무한 정수로 다루는 `Long` 연산(`Arith`, `incrementAndGet`)은 모두 ASSUMPTION 진단 ID를 가진다. |
 | W14 | 모듈 파일의 FIR 노드는 모두 정확히 하나의 처리(번역, 자유 값 출처, 경쟁 읽기, 모델 밖, unsupported)를 가진다. |
+| W25 | fast path(2.15)는 객체 모듈의 지원되는 연산에만 있고, 모양 규칙과 "경쟁 필드" 규칙을 지킨다. lowering이 이미 거부하므로, 위반은 도구 결함이다. |
 
 ### 1.5 unsupported의 표현
 
@@ -340,6 +341,35 @@ if (cond_161_21) { ...then 블록... } else { ...else 블록... }
 5. 호출자가 넘긴 임의 문자열(`unLock`의 `token`)은 "-1이 아닌 임의 `Int`"다. 이것은 실제 문자열 집합을 덮는 건전한 과대근사다.
    템플릿 모양이 아닌 문자열은 발급된 어떤 토큰과도 같지 않다. 모델은 그 값도 허용하므로 모델이 더 넓다.
 
+### 2.9a 생성 함수 토큰 (G1, 2026-12-25)
+
+카운터 대신 생성 함수가 토큰을 만드는 코드가 있다 (req-shield의 `nextLocalLockToken()`, 스레드마다 stripe와 count를 붙인 문자열). 템플릿 모양이 아니므로 2.9로는 번역하지 못한다. 그래서 사람이 생성 함수의 계약에 서명한다.
+
+1. sidecar 문법:
+   ```
+   type Token = opaque
+   trusted fun com.linecorp.cse.reqshield.support.utils.nextLocalLockToken() = unique Token
+     reviewed "<메모>" sha256 "<지문>"
+   ```
+   `= unique` 뒤의 타입 이름은 같은 줄에 쓴다. 생성 함수는 `reviewed` 외의 절을 받지 않는다.
+2. 서명하는 계약 문장은 고정이다 (`UNIQUE_CONTRACT`): "Each call returns a non-null String that no earlier call of this function returned in this JVM. The call changes no state that the model reads."
+3. 검사 (`SidecarChecker`):
+   - 생성 함수의 타입은 sidecar의 `opaque` 타입이어야 한다. 템플릿 타입이나 `kclass` 타입이면 `unique-type` 오류다. 카운터 토큰은 템플릿 타입에서만 나오므로, 한 타입이 생성 함수와 템플릿·카운터를 함께 갖는 경우도 이 오류가 막는다.
+   - 한 타입에 생성 함수는 하나다. 두 번째는 `duplicate-generator` 오류다.
+   - `opaque` 타입을 ghost 기록의 index로 쓰려면 그 타입에 생성 함수가 있어야 한다. 없으면 `ghost-index` 오류다.
+   - witness 필드는 템플릿 타입이나 생성 함수가 있는 `opaque` 타입을 가진다.
+4. 서명 단위 (`Resolver`): `= unique`인 선언만 단위가 넓다. 단위는 선언과, 그 선언이 이름으로 부르는 같은 파일의 `private` 최상위 선언이다. 이것을 추이적으로 따라간다. 생성 함수는 상태를 파일의 `private` 최상위 프로퍼티에 두기 때문이다. 그 상태의 초기화식이 바뀌면 `stale-review`다. 단위가 `private`이 아닌 최상위 `var`나 `const`가 아닌 `val`을 부르면 `unique-closure` 오류다. `val`도 공개 `AtomicLong`처럼 가변 객체를 가리킬 수 있기 때문이다. 다른 역할(`clock`, `key`, 계약 절)의 단위는 그대로다.
+   단위가 덮지 않는 것: `private`이 아닌 함수와 다른 파일의 코드, `val`이 가리키는 가변 객체.
+5. KVIR: action 안의 호출은 `Generate(v, type, fn, pos)`가 된다. action 밖의 호출은 UNSUPPORTED다. 인스턴스 모듈(DESIGN-B.md)은 ghost 기록이 없다. 그래서 인스턴스 모듈의 호출은 action 안에서도 UNSUPPORTED다.
+6. Viper:
+   - 생성 타입은 `Int`이고 null은 `NULL`(-1)이다.
+   - 도구 ghost 필드 `gGen`을 더한다. "생성 함수가 이 값을 이 모듈에 반환했다"는 뜻이다.
+   - `init`은 어떤 값도 `gGen`이 아니라고 `inhale`한다.
+   - `MI_GEN`은 `!tok(NULL).gGen && forall qt :: { tok(qt).gIssued } tok(qt).gIssued ==> tok(qt).gGen`이다. 모든 action의 `requires`와 `ensures`, `init`의 `ensures`에 있다.
+   - 호출 지점마다 `inhale t != NULL && !tok(t).gGen; tok(t).gGen := true`를 낸다.
+7. 건전성: 호출 지점의 `inhale !tok(t).gGen`은 서명한 계약에서 나온다. 계약은 "이전 호출이 반환하지 않은 값"을 약속하고, `gGen`은 이 모듈이 받은 값을 모두 기록한다. 그래서 새 값은 `gGen`이 아니다. `MI_GEN`은 가정이 아니다. Silicon이 action마다 증명한다. 발급된 토큰은 모두 `gGen`이므로, 새로 생성한 값은 발급된 토큰과 다르다. 이 사실이 2.9의 카운터 불변식(`0 <= S.seq`, 발급 토큰 `<= S.seq`)을 대신한다.
+8. 확인 (2026-12-25): pin coroutine 변형의 `nextToken()`을 생성 함수로 바꾸고 `state seq`와 카운터 불변식을 지우면 PROVEN이다. takeover가 이전 holder의 토큰을 다시 주는 변경은 `set-once gIssued`로 FAILED다 (`GeneratorVerifyTest`).
+
 ### 2.10 `@Volatile`
 
 1. `@Volatile`은 property가 아니라 backing field의 annotation에 있다 (dump 24행: `[VOLATILE annotations(field)=[kotlin/jvm/Volatile]]`). frontend는 `backingFieldSymbol`의 annotation을 읽어 `ObjField.volatile`에 기록한다.
@@ -354,7 +384,7 @@ if (cond_161_21) { ...then 블록... } else { ...else 블록... }
 1. sidecar `module`이 companion object를 가리킨다. 그 안에서 sidecar `state`로 선언한 필드만 모듈 상태다.
 2. 모듈 상태 접근은 implicit receiver가 companion에 묶인 노드로 알아본다 (dump 189행: `bound=class ...KeyLocalLock.Companion`).
    인스턴스 property(`lockTimeoutMillis`)는 `bound=class ...KeyLocalLock`이므로 모듈 상태가 아니다.
-3. 초기값은 FIR 초기화식에서 읽는다. coroutine `AtomicLong()`은 0, core `AtomicLong(0)`은 `const Long 0`이다 (core dump에서 확인). `ConcurrentHashMap()`은 빈 map이다.
+3. 초기값은 FIR 초기화식에서 읽는다. coroutine `AtomicLong()`은 0, core `AtomicLong(0)`은 `const Long 0`이다 (core dump에서 확인). `ConcurrentHashMap()`은 빈 map이다. 크기 인자(`Int`, `Float`)만 준 생성자(`ConcurrentHashMap(1024)`, `ConcurrentHashMap(16, 0.75f, 4)`)도 빈 map이다. 다른 인자를 주면 unsupported다.
 4. sidecar에 없는 companion 필드(`monitorJob`, `sharedScheduler`)는 모델 밖이다. action이 그 필드를 읽거나 쓰면 unsupported다.
 5. 평탄화: `LockInfo.semaphore`와 `LockInfo.isHeld`를 `permits: Int`, `isHeld: Bool` 필드로 접는다. 조건:
    - 필드가 `val`이다.
@@ -375,6 +405,8 @@ if (cond_161_21) { ...then 블록... } else { ...else 블록... }
 | 수신 인스턴스의 불변 property | `lockTimeoutMillis` | `InstanceVal` |
 | compute의 key 인자 | `completeKey`, sweep의 `key` | `ActionKey` |
 | action 안의 비결정 신뢰 호출 | `rejectsNewEntry(...)` | `NondetCall` |
+| 다른 객체의 property, top-level property (`Int`, `Long`, `Boolean`만) | `LocalLockLimit.maxEntries` | `OutsideRead` (읽을 때마다 새 값) |
+| sidecar가 `free NAME = read OWNER.PROP`로 이름 붙인 읽기 (규칙 8) | `free cap = read LocalLockLimit.maxEntries` | `OutsideRead` (파라미터 `NAME`) |
 | action 밖에서 모듈 상태를 읽은 결과 | SB2의 `lockMap[completeKey]?.token`, E4의 `containsKey`, sweep의 `lockMap.keys` | `RacyRead` (해당 지역 변수의 출처로 기록) |
 
 규칙:
@@ -384,6 +416,18 @@ if (cond_161_21) { ...then 블록... } else { ...else 블록... }
    그래서 코드에 새 경쟁 읽기가 생겨도 sidecar와 probe를 고칠 필요가 없다 (SB2, E4).
 4. 이름이 붙은 `Nondet` 값은 계약이 상태와 무관할 때만 파라미터로 올린다 (`rej ==> limit != 0`). 이름이 없으면 호출 위치에서 havoc 후 계약을 inhale한다.
 5. action 밖에서 얻은 모듈 객체 참조를 action 안에서 역참조하면 unsupported다. 그 값이 어떤 객체인지 모델이 모르기 때문이다.
+6. 다른 객체나 top-level의 `Int`, `Long`, `Boolean` property는 `@Volatile var`일 수 있다. 그래서 읽을 때마다 새 자유 값이다. 두 번 읽으면 두 값이 다를 수 있다.
+   이 규칙은 backing field를 읽는 property에만 적용한다. custom getter, delegate, 확장 property는 action 안에서 감사하지 않은 코드를 실행하므로 unsupported다.
+   모듈 클래스 자신의 property(companion 포함)는 이 규칙에 들지 않는다. 다른 타입(`Double`, nullable 등)도 unsupported다.
+7. Boolean이나 정수 literal로 초기화한 `const val`은 자유 값이 아니다. 그 literal로 번역한다. client 모듈도 같다.
+8. `free NAME = read OWNER.PROP`는 연산이 번역하는 PROP 읽기 하나에 이름을 붙인다. 연산이 번역하는 코드는 action과, 인스턴스 모듈이면 연산 구간이다. helper를 인라인하면 인라인할 때마다 읽기 하나로 센다.
+   - 그 읽기가 파라미터 `NAME`이다 (규칙 3).
+   - 연산이 PROP를 두 번 이상 읽으면 연산은 unsupported다. 이름 하나가 두 값을 하나로 합치기 때문이다 (규칙 6). 합치면 두 읽기 사이에 다른 스레드가 PROP를 바꾸는 경쟁을 놓친다 (거짓 PROVEN).
+   - 연산이 PROP를 읽지 않아도 `NAME`은 파라미터다. INFO가 코드가 이 파라미터를 쓰지 않는다고 알린다 (DESIGN-B 5.3 규칙 6과 같다). 그래서 읽기를 지운 mutant는 ERROR가 아니라 FAILED다.
+   - 다른 연산의 PROP 읽기는 이름이 없다. 연산 밖(람다 밖의 지역 변수 초기화 등)의 읽기도 이 이름이 아니다.
+   - PROP는 규칙 6이 자유 값으로 읽는 property여야 한다. 아니면 `kv resolve`의 `free-read` 오류다. 바깥 클래스의 인스턴스 property도 `free-read`다. 그 property는 어떤 객체의 필드이고, 규칙 6의 대상(다른 객체나 top-level의 property)이 아니기 때문이다. 이름은 하나만 쓴다 (`free-arity`). 추상 타입은 쓰지 않는다 (`free-type`). FQN은 아직 쓸 수 없다. `OWNER.PROP`의 OWNER는 모듈 객체, 바깥 클래스, 패키지, 모듈 파일의 import 순서로 찾는다. 점이 없는 이름은 모듈 객체, 바깥 클래스, 패키지의 top-level 순서로 찾는다.
+   - 이유: 한 실행에서 그 읽기는 최대 한 번 평가된다. action 안의 루프는 unsupported이고, 지역 함수는 인라인하지 않고, compute 모델은 람다를 한 번 실행한다. 그 값은 상태와 무관하므로 규칙 4처럼 파라미터로 올려도 건전하다. 새 신뢰 가정은 없다.
+   - client 모듈의 연산에는 이 줄을 쓸 수 없다 (`client-item`). client 연산에는 원자 action이 없기 때문이다.
 
 ### 2.13 추상 타입 추론 (`Key`, `Token`)
 
@@ -414,6 +458,82 @@ action 밖의 FIR 노드는 번역하지 않지만, 모두 다음 중 하나로 
 1. 테스트는 "모듈 파일의 FIR 노드 수 = ledger 항목 수 + action 안에서 번역한 노드 수"를 확인한다 (W14).
 2. 보고서는 `unsupported`를 항상 싣는다. `not-modeled`는 범주별 위치 목록으로 싣는다.
 3. FIR 함정 처리: monitor의 `catch (e: CancellationException)`은 `java.util.concurrent.CancellationException`으로 펼쳐져 나온다 (dump 137행). action 밖이므로 `not-modeled`이고, 이름 대응이 필요 없다.
+
+### 2.15 fast path: 읽기만 하는 선형화 지점 (G3, 2026-12-25)
+
+req-shield 9364fcd의 `tryLock`은 compute 전에 map을 한 번 읽는다. entry가 아직 만료되지 않았으면 compute 없이 null을 반환한다.
+
+```kotlin
+lockMap[completeKey]?.let { if (now <= it.expiresAt) return null }   // reactor: return@fromCallable null
+```
+
+이 조기 반환을 fast path라고 부른다. fast path가 없으면 이 코드는 "v0 reads the result from exactly one return"으로 UNSUPPORTED다.
+
+1. sidecar: 한 줄로 켠다.
+   ```
+   use jdk.ConcurrentHashMap.linearizableGet
+   ```
+   이 줄이 없으면 아무것도 바뀌지 않는다. 메시지도 지금과 같다.
+2. 모양 규칙 (`findFastPath`, `fastPathViolations`). fast path는 `fun` 연산의 범위(함수 본문 또는 `Mono.fromCallable` 람다) 안에서 action 앞에 있다. 모양은 다음과 같다.
+   1. action의 map을 key K로 한 번 `get`한다. 다른 map 호출은 없다.
+   2. 그 값의 null 검사 아래에서 필드 f 하나를 최대 한 번 읽는다. 두 형태를 받는다: `map[K]?.let { if (c) return L }`, 그리고 `val e = map[K]` 다음의 `if (e != null && c) return L`. c가 없는 `map[K]?.let { return L }`과 `if (e != null) return L`도 받는다. 이때 c는 `true`다.
+   3. 조건 c는 필드 값, action의 자유 값, action key, literal만 읽는다.
+   4. 조기 반환의 분기에는 `return L` 하나만 있다. L은 literal이다.
+   5. 같은 연산에 reserve step이 없다.
+   6. 연산 범위의 조기 반환은 하나다.
+
+   규칙을 어기면 연산은 UNSUPPORTED `fast path`이고, 메시지가 어긴 항목을 말한다.
+3. 읽기 key. 다음 두 경우에 K는 action key `k`다.
+   - K가 action key 인자와 같은 불변 지역 변수나 파라미터를 읽는다.
+   - K가 key 절의 key 함수 호출이고, 그 원자(4.2 "key 절", `keyAtoms`)가 action key의 원자와 같다.
+
+   그 밖에는 K가 새 임의 `Key`다. 그래서 다른 key를 읽는 코드는 ERROR가 아니라 FAILED다.
+4. W25 "경쟁 필드" (`racyFields`). fast path가 필드 f를 읽으면, 같은 map의 모든 action(연산의 action과 stray action)의 각 경로가 다음을 지킨다.
+   - 현재 entry의 f에 대한 쓰기는 최대 한 번이다.
+   - 그 쓰기는 entry를 유지하는(`exit keep`) 경로에만 있다.
+   - f에 쓰는 action이 있으면 f는 `@Volatile`이다 (`ObjField.volatile`).
+     어떤 action도 f에 쓰지 않으면 이 검사는 없다. 이때 f는 생성자에서만 값을 받는다. action 밖의 쓰기는 ledger가 UNSUPPORTED로 두기 때문이다. 생성자의 값은 map에 넣는 갱신과 그 entry를 돌려주는 `get` 사이의 happens-before로 보인다 (DESIGN-B.md 2.4 건전성 논증 1, ConcurrentHashMap.java:89-90).
+   - action이 만든 객체(`New`)에 대한 쓰기는 제한하지 않는다. action 밖의 쓰기는 지금처럼 ledger가 UNSUPPORTED로 둔다.
+
+   lowering이 이 규칙과 모양 규칙을 확인하고, 어기면 연산을 UNSUPPORTED로 만든다. well-formedness 검사(W25)는 같은 함수를 다시 부른다.
+5. KVIR: `Operation.fast: Fast?`를 더한다. `Fast`는 `RacyGet`, 본문 `if (v != null) { let x := v.f; if (c) return L }`, 임의 읽기 key(없으면 null)를 가진다. `Operation.body`는 그대로 `[RunAction, Return]`이다. fast path의 FIR 노드는 action이 번역한 노드에 들어간다. `get`의 key 인자는 action key 인자처럼 ledger에 남는다.
+6. Viper: fast path마다 메서드 `fast_<op>`를 더한다. action 메서드는 바뀌지 않는다.
+   ```
+   method fast_tryLock(<tryLock의 파라미터>[, key_L_C: Key]) returns (res: Int, done: Bool)
+     requires <tryLock의 requires>
+     ensures MI_PERMS(S)
+     ensures done ==> (<tryLock의 다른 ensures, 같은 순서와 이름>)
+   {
+     done := false
+     var v: Ref := has(S, k) ? S.m[k] : null
+     if (v != null) {
+       var x: Int := v.expiresAt
+       if (now <= x) { res := NULL; done := true }
+     }
+   }
+   ```
+   - 보고서는 이 메서드의 실패를 `tryLock (fast path)`로 부른다.
+   - 도달성 사본은 조기 반환마다 `refute false`를 넣는다. 조기 반환에 도달할 수 없으면 `done ==>`가 모두 공허하게 참이다. 그래서 그 행은 UNSUPPORTED이고, PROVEN 모듈은 INCOMPLETE가 된다.
+   - mode b 계약(`ContractOnly`)과 절 격리 실행에는 이 메서드가 없다.
+7. 신뢰 가정 (부록 B 13):
+   - T1: `ConcurrentHashMap.get`은 호출 중 어느 시점에 key가 가리킨 값을 반환한다. 그 시점에 key가 없었으면 null이다. 근거는 Javadoc "Retrievals reflect the results of the most recently <em>completed</em> update operations holding upon their onset." (Corretto 21.0.10 src.zip, ConcurrentHashMap.java:87-89)이다.
+   - T2: `@Volatile` 필드 읽기는 synchronization order에서 마지막 쓰기를 본다 (JLS SE 21 17.4.4 "A write to a volatile variable v (§8.3.1.4) synchronizes-with all subsequent reads of v by any thread"). volatile `long`은 찢어지지 않는다 (17.7 "Writes and reads of volatile long and double values are always atomic.").
+8. 건전성 논증 (Silicon이 확인하지 않음).
+   - 주장: fast path가 반환하면, 호출 구간 안에 다음을 만족하는 시점 t가 있다. 추상 상태 σ_t는 MI를 만족한다. σ_t는 K를 `get`이 반환한 객체 e에 대응시킨다. σ_t에서 e.f는 코드가 읽은 값 x다. `fast_<op>`는 그런 상태 모두에서 절을 증명하고, fast path는 상태를 바꾸지 않는다. 그래서 연산을 t에서 선형화할 수 있다.
+   - 단계 1: 각 action을 경쟁 읽기가 볼 수 있는 사건 하나에서 선형화한다. 그 사건은 유지 경로의 f 쓰기(W25가 최대 하나로 제한한다), 없으면 map 변경, 둘 다 없으면 임의 시점이다. 같은 key의 action은 compute가 직렬화하고, 다른 key의 action은 교환된다. 그래서 사건 사이의 추상 상태는 증명된 action의 사후 상태이고, MI를 만족한다.
+   - 단계 2: T1에 따라, `get` 중 어느 시점 t1'에 e가 K에 대응한다.
+   - 단계 3: T2에 따라, x는 필드 읽기 시점 t2 전에 e.f에 한 마지막 쓰기의 값이다.
+   - 단계 4: t2에 e가 아직 대응되어 있으면, t는 [t1', t2] 안의 e.f에 대한 마지막 쓰기 시점이다. 그런 쓰기가 없으면 t는 t1'이다. 유지 경로는 e의 대응을 끊지 않으므로 σ_t는 K를 e에 대응시키고 e.f = x다.
+   - 단계 5: (t1', t2)의 시점 t_r에 e의 대응이 끊기면, t_r 뒤에는 어떤 action도 e에 닿지 못한다. compute는 현재 대응만 보고, action 밖 객체를 action 안에서 쓰는 것은 UNSUPPORTED이기 때문이다 (2.12 규칙 5). 그래서 t_r 뒤에는 f 쓰기가 없다. t는 t_r 직전 시점이다.
+   - 단계 6: 단계 1과 4는 W25가 필요하다. f를 두 번 쓰는 경로, 또는 f를 쓰고 e를 지우거나 바꾸는 경로가 있으면, 두 읽기가 어떤 추상 상태에도 없는 쌍을 볼 수 있다.
+9. req-shield 9364fcd의 세 변형은 W25를 지킨다. 각 변형은 `existing.expiresAt`을 takeover 경로에서 한 번 쓰고, 그 경로는 `existing`을 반환한다. 새 entry는 생성자에서 값을 받는다. unLock과 sweep은 `expiresAt`에 쓰지 않는다. unLock에 `token`을 읽는 fast path가 있으면 W25를 어긴다. takeover가 `token`을 두 번 쓰기 때문이다.
+10. 확인 (2026-12-25, `FastPathVerifyTest`): pin core 변형에 fast path를 넣으면 PROVEN이다. 변형 결과는 다음과 같다.
+    - `?.let { return null }`, `now > it.expiresAt`, `now <= it.expiresAt + 1`: `tryLock (fast path)`의 `expired_takeover`로 FAILED다.
+    - `lockMap[buildLockKey(key, LockType.CREATE)]`: 읽기 key가 임의 key다. `progress_free`, `cap_unbacked`, `expired_takeover`로 FAILED다.
+    - `now < it.expiresAt`: PROVEN이다. 조기 반환이 더 드물어도 맞다.
+    - `now <= it.expiresAt && false`: 조기 반환에 도달할 수 없으므로 INCOMPLETE다.
+
+    네 기능(key 부분, 생성 함수, `free cap`, fast path)을 함께 넣은 core 변형도 PROVEN이다 (`LatestFeaturesVerifyTest`).
 
 ## 3. ghost 갱신 바인딩
 
@@ -544,7 +664,7 @@ decl        := "module" FQN
              | "state" NAME ":" ( "Map<" NAME "," NAME ">" | "Counter" ) "=" KNAME
              | "class" NAME "=" KNAME "{" { NAME ":" FTYPE "=" KNAME } "}"
              | "use" MODEL
-             | "trusted" "fun" KSIG ( "=" "clock" | "=" "key" [ NAME ] | { tclause } )
+             | "trusted" "fun" KSIG ( "=" "clock" | "=" "key" [ NAME ] | "=" "unique" NAME | { tclause } )
              | "ghost" "record" NAME "(" NAME ")" "{" { NAME ":" TYPE KIND } "}"
              | "witness" NAME "." NAME
              | "operation" NAME "=" ( "fun" KNAME | "compute" "in" KNAME ) "{" { opitem } "}"
@@ -554,8 +674,9 @@ decl        := "module" FQN
              | "probe" "(" PARAMS ")" [ "requires" VEXPR ] "{" { NAME ":=" NAME "(" ARGS ")" | "assert" VEXPR } "}"
 tclause     := "returns" NAME ":" TYPE | "ghost" NAME ":" TYPE | "ensures" VEXPR | "effects" "none" | "reviewed" STRING
 opitem      := "key" "k" "=" ( "param" KNAME | "local" | "call" NAME "(" KNAME { "," KNAME } ")" )
-             | "free" NAME [ ":" NAME ] { "," NAME } "=" ( "local" KNAME | "param" KNAME | "this." KNAME | "call" NAME )
+             | "free" NAME [ ":" NAME ] { "," NAME } "=" ( "local" KNAME | "param" KNAME | "this." KNAME | "call" NAME | "read" KNAME )
                                                                 // ": NAME" = a `type` name (Key, Token)
+                                                                // "read" KNAME: one NAME, no ": NAME" (2.12 rule 8)
              | "result" NAME
              | "issue" NAME "{" NAME "=" VEXPR { ";" NAME "=" VEXPR } "}"
              | "ends_only_if" ID ":" VEXPR                      // reserved name qt = the ending token
@@ -587,7 +708,7 @@ BINOP       := "<==>" | "==>" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | "
 | 절 | 코드의 key 인자 | 예 |
 |---|---|---|
 | `key k = param NAME` | 연산 함수의 파라미터 `NAME` | `computeIfAbsent(user) { ... }` |
-| `key k = call FN(ARG, ...)` | key 함수 `FN`을 연산 함수의 파라미터 `ARG, ...`로 부른 값 | `compute(lockKeyOf(key, lockType)) { ... }` |
+| `key k = call FN(ATOM, ...)` | key 함수 `FN`을 부른 값. 원자(ATOM)는 연산 함수의 파라미터 이름이거나 key 부분 `this.P`다 | `compute(lockKeyOf(key, lockType)) { ... }`, `compute(lockKeyOf(keyScope + key, lockType)) { ... }` |
 | `key k = local` | 람다 파라미터나 `for` 루프 변수, 또는 그 구조 분해 | `lockMap.keys.forEach { key -> lockMap.compute(key) { ... } }` |
 
 규칙:
@@ -598,6 +719,29 @@ BINOP       := "<==>" | "==>" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | "
 5. `compute in`으로 고른 연산에는 함수 파라미터가 없으므로 `local`만 쓸 수 있다. `local`은 코드가 어떤 key들을 도는지 확인하지 않는다.
 6. key 절은 의도 절이다 (DESIGN-C.md 2.1의 4층). `review intent` 아래에서는 연산마다 필수이고 (`missing-key`), 출처와 서명이 필요하다. 지문은 연산 이름과 대상도 덮는다. `review intent`가 없거나 `--draft`이면 생략할 수 있다. 생략하면 보고서가 `Key not specified` 줄에 그 연산을 싣는다.
 7. client 모듈(DESIGN-E)에는 key 절이 없다.
+
+#### key 부분 (2026-12-25, G5)
+
+req-shield 9364fcd의 key에는 인스턴스 필드 `keyScope`가 들어간다. core와 reactor는 key 함수 `buildLockKey`가 본문에서 `keyScope`를 읽는다. coroutine은 `lockKeyOf(keyScope + key, lockType)`로 부른다. key 부분은 이런 필드를 key의 원자로 적는다.
+
+```text
+key part this.keyScope prefix-free
+  reviewed "..." sha256 "..."
+trusted fun KeyLocalLock.buildLockKey(kotlin.String, com.linecorp.cse.reqshield.LockType) reads this.keyScope = key lockKey
+  reviewed "..." sha256 "..."
+key k = call lockKey(this.keyScope, key, lockType)
+```
+
+규칙:
+1. 코드의 key 원자는 다음 순서로 센다. 먼저 key 함수의 `reads` 항목이다. 다음은 인자마다의 원자다. 파라미터 읽기는 `[param]`이다. `this.P + param` 또는 리터럴 글자 없는 템플릿 `"$P$param"`은 `[this.P, param]`이다. 다른 인자는 맞지 않는다. 그래서 core와 coroutine 모두 `[this.keyScope, key, lockType]`이고, 공통 파일의 key 절 하나를 함께 쓴다.
+2. `key-mismatch`: 원자가 key 절과 다르다. 비교는 심볼로 한다. `this.P`는 그 수신 객체가 연산 자신의 `this`여야 한다. `reads`가 있는 key 함수는 연산 자신의 `this`에서 불러야 한다. 안쪽 클래스(inner class)의 연산에게 바깥 객체는 자신의 `this`가 아니다.
+3. `key-reads`: key 함수 본문이 문자열 템플릿이나 연결 하나이고, 그 조각이 리터럴, 파라미터, enum 파라미터의 `.name`, `const val`, `this`의 프로퍼티 읽기뿐이면, `this` 읽기의 집합이 `reads`와 같아야 한다. 본문이 다른 모양이면 도구는 확인하지 않는다. 서명이 그 본문을 덮고, 보고서가 이것을 적는다.
+4. `key-part`: `P`는 모듈 클래스나 그 바깥 클래스의 `private` 프로퍼티이고 backing field와 기본 getter가 있어야 한다. custom getter는 읽을 때마다 다른 값을 줄 수 있다. `P`에 쓰는 곳은 초기화식, 그리고 그 클래스의 생성자와 `init` 블록뿐이고, 수신 객체는 `this`여야 한다. 그 안의 람다, 중첩 클래스와 안쪽 클래스, 다른 객체에 쓰기, `P`의 참조(`this::P`)는 오류다. 그래서 한 객체가 key를 두 번 계산해도 같은 key다.
+5. `key-part-empty` (경고): 초기화식이 `""`이고 생성자가 다른 값을 쓴다. `""`는 모든 값의 접두사이므로, `""`를 가진 객체가 있으면 값의 집합은 접두사 자유가 아니다. `kv resolve`, `kv lower`, `kv emit`, `kv verify`가 이 경고를 stderr에 쓴다.
+6. `this.P` 원자와 `reads` 항목은 선언된 key 부분을 가리켜야 한다 (`key-part`). `reads`는 key 함수에만 쓴다 (`key-function`). client 모듈에는 key 부분이 없다.
+7. 서명: key 부분은 `review intent` 아래에서 `reviewed`가 필요하다. `--draft`여도 필요하다 (trusted fun과 같다). 사람은 "모듈 상태를 함께 쓰는 모든 객체에서 그 값들이 접두사 자유 집합이다"를 읽는다. 지문은 선언 문장, 프로퍼티 선언, `P`에 쓰는 생성자와 `init` 블록을 덮는다. 생성자를 부르는 코드는 덮지 않는다. `reads`가 있는 key 함수의 서명은 (a) 결과가 인자와 `reads`에만 달려 있다, (b) key 부분의 값이 그 집합에서 올 때 다른 입력은 다른 key를 준다, 이다.
+8. 가정: `P`가 `var`이면 객체가 안전하게 공개된다고 가정한다 (req-shield에서는 `by lazy`와 final 설정 필드로 성립한다).
+9. Viper 프로그램은 바뀌지 않는다. `reads`나 key 부분이 없는 sidecar는 계약 텍스트와 서명 단위가 그대로이므로, 기존 지문은 그대로 맞다.
 
 ### 4.3 신뢰 모델 표 (도구 내장 항목)
 
@@ -1185,9 +1329,11 @@ L3 연결 자리 (v0에서는 구현하지 않음):
 8. `init`의 ghost 기록 할당은 `inhale`이다.
 9. action 안에서는 예외가 나지 않는다. 도구는 "던지지 않음" 연산만 허용해서 이것을 확인한다. `Error`는 치명적이라고 가정한다.
 10. `Semaphore`와 `AtomicBoolean` 객체는 소유한 `LockInfo`에만 속한다. 도구가 평탄화 조건으로 확인한다.
-11. key 함수의 결과는 인자에만 달려 있고, 두 입력이 같은 key를 갖는 것은 명세가 원할 때뿐이다. 사람이 본문을 읽고 확인했다 (4.2 "key 절"). `key k = local`인 연산이 어떤 key들을 도는지는 확인하지 않는다.
+11. key 함수의 결과는 인자(와 `reads`의 key 부분)에만 달려 있고, 두 입력이 같은 key를 갖는 것은 명세가 원할 때뿐이다. 사람이 본문을 읽고 확인했다 (4.2 "key 절"). key 부분의 값은 접두사 자유 집합이다. 사람이 생성자를 읽고 확인했고, 생성자를 부르는 코드는 덮지 않는다 (4.2 "key 부분"). `key k = local`인 연산이 어떤 key들을 도는지는 확인하지 않는다.
+12. 생성 함수(`= unique T`)는 매번 null이 아니고 이전 호출이 반환하지 않은 문자열을 반환하며, 모델이 읽는 상태를 바꾸지 않는다. 사람이 본문과 그 본문이 이름으로 부르는 같은 파일의 `private` 최상위 선언을 읽고 확인했다 (2.9a). 호출 지점의 `inhale !tok(t).gGen`이 이 가정이다.
+13. fast path(2.15): `ConcurrentHashMap.get`은 선형화 가능하다 (T1). `@Volatile` 필드 읽기는 synchronization order의 마지막 쓰기를 보고, `long`은 찢어지지 않는다 (T2). fast path의 조기 반환이 action의 조기 반환이라는 논증(2.15 항목 8)도 Silicon이 확인하지 않는다.
 
-보고서의 위치 (2026-12-19): 1, 2는 `Keys`, 3은 `Free values`, 4는 `Long unbounded`, 5는 `Token template`, 6은 `Trusted project functions`, 7은 `Trusted models`, 8은 `Init`, 9는 `Errors` 줄이다. 10은 도구가 확인하므로 싣지 않는다. 11은 `Key function`과 `Key of` 줄이다 (2026-12-20). 신뢰 모델의 버전 가정은 `Versions`, 도구 버전은 `Tools` 줄이다.
+보고서의 위치 (2026-12-19): 1, 2는 `Keys`, 3은 `Free values`, 4는 `Long unbounded`, 5는 `Token template`, 6은 `Trusted project functions`, 7은 `Trusted models`, 8은 `Init`, 9는 `Errors` 줄이다. 10은 도구가 확인하므로 싣지 않는다. 11은 `Key function`, `Key part`, `Key of` 줄이다 (2026-12-20, key 부분은 2026-12-25). 12는 `Generator` 줄이다 (2026-12-25). 13은 `Fast path` 줄이다 (2026-12-25). 신뢰 모델의 버전 가정은 `Versions`, 도구 버전은 `Tools` 줄이다.
 
 ## 부록 C. 근거
 

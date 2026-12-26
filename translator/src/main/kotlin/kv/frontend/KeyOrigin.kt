@@ -8,16 +8,22 @@ import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.FirFunctionCall
 import org.jetbrains.kotlin.fir.expressions.FirPropertyAccessExpression
 import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
+import org.jetbrains.kotlin.fir.expressions.FirStringConcatenationCall
 import org.jetbrains.kotlin.fir.expressions.FirThisReceiverExpression
+import org.jetbrains.kotlin.fir.expressions.arguments
 import org.jetbrains.kotlin.fir.expressions.resolvedArgumentMapping
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.FirAnonymousFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
 import org.jetbrains.kotlin.fir.unwrapSubstitutionOverrides
+import org.jetbrains.kotlin.name.CallableId
+import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.Name
 
 // What the key argument of an action is, for the key clause (DESIGN-v0.md 4.2 "key"). Symbols are compared, not names.
 
@@ -35,7 +41,7 @@ internal fun origin(e: FirExpression): FirExpression {
     }
 }
 
-private fun readSymbol(e: FirExpression) = (e as? FirPropertyAccessExpression)?.calleeReference?.toResolvedCallableSymbol()
+internal fun readSymbol(e: FirExpression) = (e as? FirPropertyAccessExpression)?.calleeReference?.toResolvedCallableSymbol()
 
 /** K2 turns `for (x in xs)` into a loop whose body starts with `val x = <iterator>.next()`. */
 private fun isLoopVariable(p: FirProperty): Boolean = p.initializer?.source?.kind is KtFakeSourceElementKind.DesugaredForLoop
@@ -56,24 +62,63 @@ internal fun isIterated(e: FirExpression): Boolean {
 }
 
 /**
- * The parameters that [e] passes to [fn], in the order [fn] declares them. Null if [e] is not a direct call of [fn], if
- * the receiver is an object other than `this` of a class or a singleton, or if an argument is missing or is not a parameter.
+ * The atoms of the key [e] (DESIGN-v0.md 4.2 "key part"), if [e] is a direct call of the key function [fn]: first the key
+ * parts [reads] that [fn] reads, then the atoms of each argument, in the order [fn] declares its parameters. An argument
+ * is a parameter read, or a property read on the operation's own `this` ([own]) and then a parameter read, as `P + param`
+ * or `"$P$param"`. A property that is no key part never equals an atom of a key clause. Null if [e] is no such call, if
+ * an argument is missing or has another form, or if the receiver is wrong: an object other than `this` of a class or a
+ * singleton, or other than [own] when [fn] reads key parts.
  */
-internal fun keyCallArguments(
+internal fun keyAtoms(
     e: FirExpression,
     fn: FirNamedFunctionSymbol,
-): List<FirValueParameterSymbol>? {
+    reads: List<FirPropertySymbol>,
+    own: FirClassSymbol<*>?,
+): List<FirCallableSymbol<*>>? {
     val call = origin(e) as? FirFunctionCall ?: return null
     val callee = call.calleeReference.toResolvedCallableSymbol() as? FirNamedFunctionSymbol ?: return null
     if (callee.unwrapSubstitutionOverrides() != fn || call.extensionReceiver != null || call.contextArguments.isNotEmpty()) return null
+    val r = call.dispatchReceiver
     val ownReceiver =
-        when (val r = call.dispatchReceiver) {
-            null, is FirResolvedQualifier -> true
-            // `this` of a lambda such as with(other) { ... } is another object.
-            is FirThisReceiverExpression -> r.calleeReference.boundSymbol is FirClassSymbol<*>
-            else -> false
+        if (reads.isNotEmpty()) {
+            isOwnThis(r, own)
+        } else {
+            when (r) {
+                null, is FirResolvedQualifier -> true
+                // `this` of a lambda such as with(other) { ... } is another object.
+                is FirThisReceiverExpression -> r.calleeReference.boundSymbol is FirClassSymbol<*>
+                else -> false
+            }
         }
     if (!ownReceiver) return null
     val given = call.resolvedArgumentMapping.orEmpty().entries.associate { (arg, param) -> param.symbol to arg }
-    return callee.valueParameterSymbols.map { p -> given[p]?.let(::parameterRead) ?: return null }
+    return reads + callee.valueParameterSymbols.flatMap { p -> given[p]?.let { argumentAtoms(it, own) } ?: return null }
 }
+
+/** `[param]` for a parameter read, `[P, param]` for a property P on [own] concatenated with one; else null. */
+private fun argumentAtoms(
+    arg: FirExpression,
+    own: FirClassSymbol<*>?,
+): List<FirCallableSymbol<*>>? {
+    parameterRead(arg)?.let { return listOf(it) }
+    val (head, tail) = concatenationParts(origin(arg))?.takeIf { it.size == 2 } ?: return null
+    val read = origin(head) as? FirPropertyAccessExpression ?: return null
+    val part = (readSymbol(read) as? FirPropertySymbol)?.takeIf { isOwnThis(read.dispatchReceiver, own) } ?: return null
+    return listOf(part, parameterRead(tail) ?: return null)
+}
+
+/** True if [r] is `this` of the class [own]. */
+internal fun isOwnThis(
+    r: FirExpression?,
+    own: FirClassSymbol<*>?,
+): Boolean = own != null && r is FirThisReceiverExpression && r.calleeReference.boundSymbol == own
+
+private val STRING_PLUS = CallableId(ClassId.fromString("kotlin/String"), Name.identifier("plus"))
+
+/** The operands of a string template, or of `a + b` on a String; null for another expression. */
+internal fun concatenationParts(e: FirExpression): List<FirExpression>? =
+    when {
+        e is FirStringConcatenationCall -> e.argumentList.arguments
+        e is FirFunctionCall && e.calleeReference.toResolvedCallableSymbol()?.callableId == STRING_PLUS -> listOfNotNull(e.explicitReceiver, e.arguments.singleOrNull())
+        else -> null
+    }

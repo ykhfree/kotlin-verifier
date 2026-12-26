@@ -4,6 +4,7 @@ import kv.Harness
 import kv.ReqShield
 import kv.emit.emitViper
 import kv.frontend.Frontend
+import kv.frontend.FrontendResult
 import kv.frontend.LoweredFir
 import kv.kvir.Action
 import kv.kvir.DiagnosticKind
@@ -52,6 +53,10 @@ data class LockFixture(
     val hole: String = "true",
     /** The fields of the sidecar class Info, one per line (indented 2 spaces). */
     val classFields: String = DEFAULT_CLASS_FIELDS,
+    /** The initializer of the module map `lockMap`. */
+    val mapInit: String = "ConcurrentHashMap<String, Info>()",
+    /** The right side of the sidecar line `type Token = ...`, e.g. `opaque` for a type a generator makes (G1). */
+    val tokenType: String = DEFAULT_TOKEN_TYPE,
 ) {
     private val defaultRun: String =
         """
@@ -84,7 +89,7 @@ data class LockFixture(
         |    )${if (infoMembers.isEmpty()) "" else " {\n$infoMembers\n    }"}
         |
         |    companion object {
-        |        private val lockMap = ConcurrentHashMap<String, Info>()
+        |        private val lockMap = $mapInit
         |        private val counter = AtomicLong()
         |$companion
         |    }
@@ -102,7 +107,7 @@ data class LockFixture(
         |module fixture.Lock.Companion
         |source "Lock.kt"
         |type Key   = opaque
-        |type Token = template "local-${'$'}{Long}"
+        |type Token = $tokenType
         |state m:   Map<Key, Info> = lockMap
         |state seq: Counter        = counter
         |class Info = Lock.Info {
@@ -143,6 +148,18 @@ data class LockFixture(
         dir: File,
         onLowered: ((LoweredFir) -> Unit)? = null,
     ): Module {
+        val result = frontend(dir, onLowered)
+        assertEquals(emptyList(), result.sidecarErrors, "fixture sidecar resolves")
+        val m = result.module ?: fail("no module")
+        if (m.incomplete) assertIncompleteThroughPipeline(m, File(dir, "Lock.kv").path)
+        return m
+    }
+
+    /** Compiles the fixture under [dir] and runs the frontend. The sidecar must pass its checks; it may not resolve. */
+    fun frontend(
+        dir: File,
+        onLowered: ((LoweredFir) -> Unit)? = null,
+    ): FrontendResult {
         val sidecarFile = File(dir, "Lock.kv").apply { writeText(sidecar) }
         val parsed = parseSidecar(sidecarFile.path, sidecar)
         assertEquals(emptyList(), checkSidecar(parsed), "fixture sidecar")
@@ -150,10 +167,7 @@ data class LockFixture(
         // The library trusted funs of the fixtures come from req-shield's support module: their sources are there (B6).
         val result = Frontend.run(sources, listOf(Harness.stdlib) + ReqShield.classpath, emptyList(), parsed, ReqShield.dir, onLowered = onLowered)
         if (!result.compiled) fail("fixture did not compile:\n${result.messages}\n$kotlin")
-        assertEquals(emptyList(), result.sidecarErrors, "fixture sidecar resolves")
-        val m = result.module ?: fail("no module")
-        if (m.incomplete) assertIncompleteThroughPipeline(m, sidecarFile.path)
-        return m
+        return result
     }
 
     /**
@@ -178,6 +192,8 @@ data class LockFixture(
     }
 
     companion object {
+        const val DEFAULT_TOKEN_TYPE = "template \"local-\${Long}\""
+
         const val DEFAULT_CLASS_FIELDS =
             """  permits:   Semaphore     = semaphore
   isHeld:    AtomicBoolean = isHeld

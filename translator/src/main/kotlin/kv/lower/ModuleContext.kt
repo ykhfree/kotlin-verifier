@@ -84,6 +84,9 @@ import org.jetbrains.kotlin.realElement
 private val VOLATILE = ClassId.fromString("kotlin/jvm/Volatile")
 private val LONG_OPS = setOf("kotlin/Long", "kotlin/Int")
 
+/** The parameter types of the ConcurrentHashMap constructors that make an empty map: capacity, load factor, concurrency level. */
+private val SIZING_TYPES = setOf("kotlin/Int", "kotlin/Float")
+
 /** The models whose objects model operations may prepare before a construction passes them (AI-CODE.md 14.1 A1). */
 private val PREPARED_MODELS = setOf("jdk.Semaphore", TrustedModels.KOTLINX_SEMAPHORE_MODEL)
 
@@ -140,7 +143,7 @@ internal class ModuleContext(
     /** DESIGN-B.md 2.1: a class module is an instance module; an object or companion object is an object module. */
     val kind: ModuleKind = if (moduleClass.classKind == ClassKind.CLASS) ModuleKind.INSTANCE else ModuleKind.OBJECT
 
-    val types = sidecar.types.map { AbsType(it.name.text, it.template, it.kclass?.text?.let { k -> ClassId.topLevel(FqName(k)).asString() }) }
+    val types = sidecar.types.map { AbsType(it.name.text, it.template, it.kclass?.text?.let { k -> ClassId.topLevel(FqName(k)).asString() }, it.name.text in sidecar.generated) }
 
     /** The `returns fresh` trusted functions by short name, with their sidecar class (DESIGN-B.md 3.2). */
     val freshFunctions: Map<String, String> = sidecar.trusted.mapNotNull { t -> t.fresh?.let { t.shortName to it.text } }.toMap()
@@ -256,7 +259,7 @@ internal class ModuleContext(
                     when (val kind = st.kind) {
                         is StateKind.MapOf -> {
                             if (decl == null || !isEmptyMap(decl.initializer)) {
-                                unsupportedModule("state ${st.name.text}: v0 needs an empty ConcurrentHashMap() initializer", pos)
+                                unsupportedModule("state ${st.name.text}: v0 needs an empty ConcurrentHashMap() initializer, with no arguments or only sizing arguments", pos)
                             }
                             val setOnce = sidecar.setOnce.find { it.map.text == st.name.text }?.id?.text
                             MapVar(st.name.text, sym.name.asString(), pos, KType.Abs(kind.key.text, false), kind.value.text, setOnce)
@@ -310,7 +313,9 @@ internal class ModuleContext(
     private fun isEmptyMap(e: FirExpression?): Boolean {
         val call = e as? FirFunctionCall ?: return false
         val sym = calleeOf(call) as? FirConstructorSymbol ?: return false
-        return sym.callableId.classId?.asString() == "java/util/concurrent/ConcurrentHashMap" && call.arguments.isEmpty()
+        if (sym.callableId.classId?.asString() != "java/util/concurrent/ConcurrentHashMap") return false
+        // The sizing overloads (initialCapacity, loadFactor, concurrencyLevel) make an empty map too; a Map argument does not.
+        return sym.valueParameterSymbols.all { it.resolvedReturnType.classId?.asString() in SIZING_TYPES }
     }
 
     private fun counterInitial(e: FirExpression?): Long? {
@@ -733,7 +738,10 @@ internal class ModuleContext(
                         val sym = calleeOf(c)
                         val mapping = c.resolvedArgumentMapping.orEmpty()
                         val helper = (sym as? FirNamedFunctionSymbol)?.let { index.functions[it] }
+                        // G1: a call of a generator is a value of its type.
+                        val unique = (sym as? FirNamedFunctionSymbol)?.let { trusted[it]?.unique }
                         when {
+                            unique != null -> abstraction.fix(slotOf(c), unique.text, posOf(c))
                             helper != null -> {
                                 mapping.forEach { (arg, param) -> abstraction.union(param.symbol, slotOf(arg)) }
                                 if (visited.add(helper.symbol)) roots += helper
@@ -829,3 +837,14 @@ internal fun unwrap(e: FirElement?): FirElement? {
 }
 
 internal fun unwrap(e: FirExpression?): FirExpression? = unwrap(e as FirElement?) as FirExpression?
+
+/** The model value of a `const val` whose initializer is a Boolean or integer literal; null for any other const. */
+internal fun constLiteral(
+    sym: FirPropertySymbol,
+    pos: Pos,
+): Expr? =
+    when (val v = (sym.resolvedInitializer as? FirLiteralExpression)?.value) {
+        is Boolean -> BoolLit(v, pos)
+        is Long, is Int, is Short, is Byte -> IntLit((v as Number).toLong(), pos)
+        else -> null
+    }
