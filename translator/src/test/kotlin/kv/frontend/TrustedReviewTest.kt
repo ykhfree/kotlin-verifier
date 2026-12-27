@@ -247,7 +247,8 @@ class TrustedReviewTest {
         val file = GenFixture.file(stripes = "private val stripes = AtomicLong(1)", perThread = aliased).replace("import java", "import fixture.stripes as s\nimport java")
         val viaAlias = genError(file, GenFixture.FUN, GenFixture.STRIPES, aliased)
         assertEquals("stale-review", viaAlias.code, viaAlias.toString())
-        assertTrue("(stripes, perThread)" in viaAlias.message, viaAlias.message)
+        // An import of a declaration of the file counts as a use of it by every declaration.
+        assertTrue("(stripes, perThread, unrelated)" in viaAlias.message, viaAlias.message)
     }
 
     @Test
@@ -315,6 +316,36 @@ class TrustedReviewTest {
         val e = genError(star, nested)
         assertEquals("unique-closure", e.code, e.toString())
         assertTrue("name Outer," in e.message, e.message)
+    }
+
+    @Test
+    fun `a function that reaches the private state through a private operator is part of the unit`() {
+        // `+""` does not show the name unaryPlus.
+        val reset = "private operator fun String.unaryPlus() { stripes.set(0) }"
+        val e = genError(GenFixture.file(unrelated = "$reset\n\nfun reset() { +\"\" }"), GenFixture.FUN, GenFixture.STRIPES, GenFixture.PER_THREAD, reset)
+        assertEquals("stale-review", e.code, e.toString())
+        assertTrue("(stripes, perThread, unaryPlus, reset)" in e.message, e.message)
+    }
+
+    @Test
+    fun `a private function that the generator does not name stays outside the unit`() {
+        assertEquals(emptyList(), genErrors(GenFixture.lock(gen = GenFixture.file(unrelated = "private fun other(): Int = 1"))))
+    }
+
+    @Test
+    fun `an imported operator stands for the declaration that holds it`() {
+        for ((operator, call) in listOf(
+            "unaryPlus(): Long = ++n" to "+1",
+            "invoke(): Long = ++n" to "1()",
+            "getValue(o: Any?, p: Any?): Long = ++n" to "run { val x by 1; x }",
+        )) {
+            val name = operator.substringBefore("(")
+            val fn = "fun nextToken(): String = \"local-\" + $call"
+            val file = GenFixture.file(unrelated = "object Counter {\n    private var n = 0L\n    operator fun Int.$operator\n}", function = fn)
+            val e = genError(file.replace("import java", "import fixture.Counter.$name\nimport java"), fn)
+            assertEquals("unique-closure", e.code, "$name: $e")
+            assertTrue("name Counter," in e.message, "$name: ${e.message}")
+        }
     }
 
     @Test

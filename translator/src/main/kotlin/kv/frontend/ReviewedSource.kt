@@ -247,12 +247,12 @@ internal object ReviewedSource {
      * The [GeneratorClosure] of the top-level function [decl] (G1). The unit holds these top-level declarations of its file:
      * - each private one that [decl] or the unit names;
      * - each one, private or not, that names a private declaration of the unit that has state or reaches it by names of
-     *   private declarations, because it can change that state;
-     * - each private operator function, because a call such as `a + b` does not show its name.
+     *   private declarations, because it can change that state.
      *
-     * A name is the identifier of a reference, without backticks, so a local with the same name also counts. A name that
-     * an import gives also stands for each part of the import path. An import with `*` whose path holds the name of a
-     * declaration counts as a reference to it everywhere. The tool does not follow a function that is not private.
+     * A name is the identifier of a reference, without backticks, so a local with the same name also counts. A call such
+     * as `a + b` or `a()` does not show the name of its function. So every declaration of the file counts as one that
+     * names each private operator function and each part of each import path. The tool does not follow a function that is
+     * not private.
      */
     fun closure(decl: FunDeclaration): GeneratorClosure {
         val text = decl.source
@@ -269,38 +269,29 @@ internal object ReviewedSource {
             val holdsState = keyword.tokenType != KtTokens.FUN_KEYWORD && KtTokens.CONST_KEYWORD !in modifiers
             tops += TopLevelDeclaration(name.name(), KtTokens.PRIVATE_KEYWORD in modifiers, holdsState, KtTokens.OPERATOR_KEYWORD in modifiers, tree.reviewStart(parts, keyword), child.endOffset, text)
         }
-        // The offset and the name of each reference of the file, and the import paths by the name they give (null: `*`).
+        // The offset and the name of each reference of the file, and the names that count for every declaration.
         val refs = mutableListOf<Pair<Int, String>>()
-        val imports = mutableListOf<Pair<String?, List<String>>>()
+        val everywhere = tops.filter { it.private && it.operator }.map { it.name }.toMutableSet()
 
-        fun path(node: LighterASTNode): List<String> =
-            if (node.tokenType == KtNodeTypes.REFERENCE_EXPRESSION) listOf(node.name()) else tree.children(node).flatMap(::path)
-
-        fun collect(node: LighterASTNode) {
-            when (node.tokenType) {
-                // An infix call holds its name in an OPERATION_REFERENCE.
-                KtNodeTypes.REFERENCE_EXPRESSION, KtNodeTypes.OPERATION_REFERENCE -> refs += node.startOffset to node.name()
-                KtNodeTypes.IMPORT_DIRECTIVE -> {
-                    val parts = tree.children(node)
-                    val alias = parts.firstOrNull { it.tokenType == KtNodeTypes.IMPORT_ALIAS }?.let { a -> tree.children(a).firstOrNull { it.tokenType == KtTokens.IDENTIFIER } }
-                    val path = parts.filter { it.tokenType != KtNodeTypes.IMPORT_ALIAS }.flatMap(::path)
-                    imports += (if (parts.any { it.tokenType == KtTokens.MUL }) null else alias?.name() ?: path.lastOrNull()) to path
-                    return
-                }
+        fun collect(
+            node: LighterASTNode,
+            inImport: Boolean,
+        ) {
+            // An infix call holds its name in an OPERATION_REFERENCE.
+            if (node.tokenType == KtNodeTypes.REFERENCE_EXPRESSION || node.tokenType == KtNodeTypes.OPERATION_REFERENCE) {
+                if (inImport) everywhere += node.name() else refs += node.startOffset to node.name()
             }
-            tree.children(node).forEach(::collect)
+            tree.children(node).forEach { collect(it, inImport || node.tokenType == KtNodeTypes.IMPORT_DIRECTIVE) }
         }
-        collect(tree.root)
+        collect(tree.root, false)
 
-        val names =
-            tops.associateWith { d ->
-                val own = refs.filter { it.first in d.reviewStart until d.end }.map { it.second }.toSet()
-                own + imports.filter { (name, _) -> name == null || name in own }.flatMap { it.second }
-            }
+        val names = tops.associateWith { d -> refs.filter { it.first in d.reviewStart until d.end }.map { it.second }.toSet() + everywhere }
 
         // The private declarations that have state, or that name one that is in this set.
         val stateful = tops.filter { it.private && it.holdsState }.toMutableSet()
-        while (stateful.addAll(tops.filter { d -> d.private && stateful.any { it.name in names.getValue(d) } })) Unit
+        do {
+            val grew = stateful.addAll(tops.filter { d -> d.private && stateful.any { it.name in names.getValue(d) } })
+        } while (grew)
         val unit = mutableSetOf<TopLevelDeclaration>()
         val open = mutableSetOf<TopLevelDeclaration>()
 
@@ -311,7 +302,6 @@ internal object ReviewedSource {
         }
         val generator = tops.single { it.reviewStart == decl.reviewStart }
         add(generator)
-        tops.filter { it.private && it.operator }.forEach(::add)
         return GeneratorClosure((unit - generator).sortedBy { it.reviewStart }, open.sortedBy { it.reviewStart })
     }
 
