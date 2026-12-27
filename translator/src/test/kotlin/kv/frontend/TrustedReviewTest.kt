@@ -281,6 +281,43 @@ class TrustedReviewTest {
     }
 
     @Test
+    fun `a function that reaches the private state through private functions is part of the unit`() {
+        val clear = "private fun clear() { stripes.set(0) }"
+        val twice = "private fun twice() { clear() }"
+        // The review covers the two private functions, but not a caller of them that is added later.
+        val e = genError(GenFixture.file(unrelated = "$clear\n\n$twice\n\nfun reset() { twice() }"), GenFixture.FUN, GenFixture.STRIPES, GenFixture.PER_THREAD, clear, twice)
+        assertEquals("stale-review", e.code, e.toString())
+        assertTrue("(stripes, perThread, clear, twice, reset)" in e.message, e.message)
+    }
+
+    @Test
+    fun `an import alias with the name of a declaration does not hide the declaration`() {
+        val file = GenFixture.file(stripes = "private val stripes = AtomicLong(1)").replace("import java", "import java.util.concurrent.atomic.AtomicInteger as stripes\nimport java")
+        val e = genError(file, GenFixture.FUN, GenFixture.STRIPES, GenFixture.PER_THREAD)
+        assertEquals("stale-review", e.code, e.toString())
+        assertTrue("(stripes, perThread)" in e.message, e.message)
+    }
+
+    @Test
+    fun `an imported member stands for the declaration that holds it`() {
+        val fn = "fun nextToken(): String = \"local-\${++n}\""
+        for ((import, counter) in listOf(
+            "import fixture.Counter.n" to "object Counter { var n = 0L }",
+            "import fixture.Counter.n as n" to "object Counter { var n = 0L }",
+        )) {
+            val e = genError(GenFixture.file(unrelated = counter, function = fn).replace("import java", "$import\nimport java"), fn)
+            assertEquals("unique-closure", e.code, e.toString())
+            assertTrue("name Counter," in e.message, e.message)
+        }
+        // A star import gives names that the file does not show.
+        val nested = "fun nextToken(): String = \"local-\${++Counter.n}\""
+        val star = GenFixture.file(unrelated = "class Outer { object Counter { var n = 0L } }", function = nested).replace("import java", "import fixture.Outer.*\nimport java")
+        val e = genError(star, nested)
+        assertEquals("unique-closure", e.code, e.toString())
+        assertTrue("name Outer," in e.message, e.message)
+    }
+
+    @Test
     fun `a generator that is a member of an object is unique-closure`() {
         val member = "fun nextToken(): String = \"local-\${n.incrementAndGet()}\""
         val gen = "package fixture\n\nimport java.util.concurrent.atomic.AtomicLong\n\nobject Gen {\n    private val n = AtomicLong(0)\n    $member\n}\n"
