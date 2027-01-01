@@ -1,0 +1,17 @@
+// Sidecar spec for req-shield KeyLocalLock (core). Format: kv-sidecar/0.
+// DESIGN-v0.md 4.5: it differs from the coroutine variant only in these lines.
+// `source` paths are relative to the req-shield checkout (kv resolve --root).
+
+module com.linecorp.cse.reqshield.KeyLocalLock.Companion
+source "core/src/main/kotlin/com/linecorp/cse/reqshield/KeyLocalLock.kt"
+source "core/src/main/kotlin/com/linecorp/cse/reqshield/KeyLock.kt"
+
+// The map key: a person reads that it depends only on keyScope, the cache key and the lock type, and that no two inputs
+// share a key when keyScope takes values from a prefix-free set.
+trusted fun KeyLocalLock.buildLockKey(kotlin.String, com.linecorp.cse.reqshield.LockType) reads this.keyScope = key lockKey
+  reviewed "ykhfree 2027-01-02: core KeyLocalLock.kt buildLockKey: the map key is the fixed prefix, keyScope, the cache key, '_' and the lock type name; it depends on nothing else, and two different inputs give different keys when keyScope takes values from a prefix-free set" sha256 "c4d1dec0bb00fddc"
+
+// DESIGN-v0.md 2.15: the fast path before compute is a read-only linearization point.
+use jdk.ConcurrentHashMap.linearizableGet
+
+include "keylocallock.common.kv"

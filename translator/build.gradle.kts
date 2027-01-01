@@ -100,6 +100,8 @@ tasks.test {
     systemProperty("kv.reqShieldKotlincArgs", reqShieldKotlincArgs)
     systemProperty("kv.aspectClasspath", aspectClasspath.asPath)
     systemProperty("kv.specDir", rootProject.layout.projectDirectory.dir("../specs").asFile.absolutePath)
+    // A system property names only the path. Without this, a change of a spec leaves the tests up to date.
+    inputs.dir(rootProject.layout.projectDirectory.dir("../specs")).withPathSensitivity(PathSensitivity.RELATIVE)
     // The DESIGN-C pilot: the reference snapshot (packet/sources.json, tools/snapshot.py) and the drafts (frozen-final).
     systemProperty("kv.pilotDir", fixtureDir.dir("pilot-c").asFile.absolutePath)
     // The M5 gate (vpr_normalize.py) and the hand-written target models.

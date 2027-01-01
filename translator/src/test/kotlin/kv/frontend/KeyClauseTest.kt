@@ -583,4 +583,15 @@ class KeyClauseTest {
         val outcome = Frontend.resolve(File(specs, "keylocallock.core.kv"), ReqShield.dir, ReqShield.classpath, ReqShield.kotlincArgs)
         assertEquals(emptyList(), outcome.errors)
     }
+
+    /** A place that waits for a signature is `unreviewed`. Any other code is a defect, such as an edit of a signed clause. */
+    @Test
+    fun `the req-shield specs for 9364fcd have no error but missing signatures`() {
+        val specs = File(System.getProperty("kv.specDir"), "reqshield-latest")
+        for (variant in listOf("core", "coroutine", "reactor")) {
+            val sidecar = SidecarLoader.load(File(specs, "keylocallock.$variant.kv"))
+            assertEquals(listOf("keyScope"), sidecar.keyParts.map { it.property.text }, variant)
+            assertEquals(emptyList(), checkSidecar(sidecar).filter { it.code != "unreviewed" }, variant)
+        }
+    }
 }
