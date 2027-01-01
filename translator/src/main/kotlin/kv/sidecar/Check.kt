@@ -75,6 +75,7 @@ private class SidecarChecker(
         setOnce()
         keyClasses()
         s.trusted.forEach(::fresh)
+        generators()
         s.trusted.groupBy { it.shortName }.values.filter { ts -> ts.size > 1 && ts.any { it.key } }.forEach { ts ->
             err(ts[1].pos, "duplicate-decl", "a second trusted function named ${ts[1].shortName}; the first is at ${ts[0].pos}. Give the key function another name with '= key NAME'")
         }
@@ -84,6 +85,7 @@ private class SidecarChecker(
         s.trusted.filter { it.reviewed == null && !(draft && s.client) }.forEach {
             err(it.pos, "unreviewed", "trusted ${it.kind.keyword} ${it.fn.text} needs a 'reviewed' note: its contract counts only after a person reads the body")
         }
+        keyParts()
         s.operations.forEach(::operation)
         s.probes.forEach(::probe)
         probeNames()
@@ -313,8 +315,37 @@ private class SidecarChecker(
         val field = cls.fields.find { it.name.text == w.field.text }
         if (field == null) {
             err(w.field.pos, "unknown-name", "class ${cls.name.text} has no field '${w.field.text}'")
-        } else if (types[field.type.text]?.template == null) {
-            err(w.field.pos, "witness-type", "witness field ${cls.name.text}.${field.name.text} must hold a template type such as Token?")
+        } else if (types[field.type.text]?.template == null && field.type.text !in generated) {
+            err(w.field.pos, "witness-type", "witness field ${cls.name.text}.${field.name.text} must hold a template type such as Token?, or an opaque type with a '= unique' generator")
+        }
+    }
+
+    private val generated = s.generated
+
+    /**
+     * G1: `= unique T` names an opaque String type. A template type gets its values from a counter, so no type has both
+     * a generator and a template. A type has at most one generator. A ghost record over an opaque type needs one: only
+     * a generator gives values that the tool knows no earlier call returned.
+     */
+    private fun generators() {
+        val gens = s.trusted.filter { it.unique != null }
+        for (t in gens) {
+            val n = t.unique!!
+            val type = types[n.text]
+            when {
+                type == null -> err(n.pos, "unknown-name", "trusted fun ${t.shortName} = unique '${n.text}': '${n.text}' is not a sidecar type")
+                type.template != null || type.kclass != null ->
+                    err(n.pos, "unique-type", "trusted fun ${t.shortName} = unique ${n.text}: a generator returns Strings of an opaque type, 'type ${n.text} = opaque'; a template type gets its values from a counter")
+            }
+        }
+        gens.groupBy { it.unique!!.text }.values.filter { it.size > 1 }.forEach { ts ->
+            err(ts[1].unique!!.pos, "duplicate-generator", "a second '= unique' generator of type ${ts[1].unique!!.text}; the first is trusted fun ${ts[0].shortName} at ${ts[0].pos}")
+        }
+        for (g in s.ghosts) {
+            val type = types[g.index.text] ?: continue
+            if (type.template == null && g.index.text !in generated) {
+                err(g.index.pos, "ghost-index", "ghost record ${g.name.text} is over opaque type ${g.index.text}, which no '= unique' generator makes: a ghost record needs a template type, or an opaque type with one generator (trusted fun KSIG = unique ${g.index.text})")
+            }
         }
     }
 
@@ -366,6 +397,10 @@ private class SidecarChecker(
         results.drop(1).forEach { err(it.pos, "duplicate-decl", "operation ${op.name.text} has a second result") }
 
         op.free.forEach { item -> (item.source as? FreeSource.Call)?.let { call(item, it) } }
+        // DESIGN-v0.md 2.12 rule 8: a read is one value, so the item has one name.
+        op.free.filter { it.source is FreeSource.Read && it.names.size != 1 }.forEach {
+            err(it.pos, "free-arity", "read ${it.source.name.text} gives one value; the free item names ${it.names.size}")
+        }
         op.items.filterIsInstance<KeyItem>().forEachIndexed { n, item -> if (n == 0) key(op, item) else err(item.pos, "duplicate-decl", "operation ${op.name.text} has a second key clause") }
         // 4.2 restriction 4: the annotation names a sidecar type. Call values take their types from the trusted fun.
         op.free.forEach { item ->
@@ -450,6 +485,35 @@ private class SidecarChecker(
                 }
             }
         }
+    }
+
+    /**
+     * DESIGN-v0.md 4.2 "key part": a `this.P` atom and a `reads` entry name a declared key part, only a key function
+     * reads one, and under `review intent` a key part counts only after a person signs it, as a trusted fun does.
+     */
+    private fun keyParts() {
+        val declared = mutableMapOf<String, SPos>()
+        for (p in s.keyParts) {
+            declared.put(p.property.text, p.pos)?.let { err(p.pos, "duplicate-decl", "a second key part this.${p.property.text}; the first is at $it") }
+            if (s.reviewIntent && p.reviewed == null) {
+                err(p.pos, "unreviewed", "key part this.${p.property.text} needs a 'reviewed' note: under 'review intent' it counts only after a person reads that its values form a prefix-free set")
+            }
+        }
+        for (t in s.trusted.filter { it.reads.isNotEmpty() }) {
+            if (!t.key) err(t.reads[0].pos, "key-function", "trusted fun ${t.fn.text} is not a key function; only a key function ('= key') reads key parts")
+            undeclaredParts(t.reads, "trusted fun ${t.fn.text} reads")
+        }
+        for (op in s.operations) {
+            val call = op.key?.source as? KeySource.Call ?: continue
+            undeclaredParts(call.args.filterIsInstance<KeyArg.This>().map { it.name }, "the key clause of ${op.name.text} names")
+        }
+    }
+
+    private fun undeclaredParts(
+        names: List<Name>,
+        what: String,
+    ) = names.filter { n -> s.keyParts.none { it.property.text == n.text } }.forEach {
+        err(it.pos, "key-part", "$what this.${it.text}, but no 'key part this.${it.text} prefix-free' declares it")
     }
 
     /** A `compute in` selector names no function, so it has no parameters that a key clause can name. */

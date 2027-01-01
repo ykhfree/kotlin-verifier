@@ -21,8 +21,8 @@ private val NOTE = Regex("""reviewed\s*"[^"\n]*"(\s*sha256\s*"[^"\n]*")?""")
  * each intent clause (its text and source lines), the vocabulary (DESIGN-E 12.3), each `scope` and `exclude`
  * (DESIGN-C.md 10.10). If a subject changed after its note was stamped, the note is cleared: its person did not read
  * the text as it is now. Its line breaks stay, so that positions do not move. A note without a fingerprint gets one: a
- * person writes the note first, then this function. Trusted declarations keep theirs: their unit includes Kotlin
- * text, which only `kv resolve` reads. Throws [SidecarException] if [text] does not parse.
+ * person writes the note first, then this function. Trusted declarations and key parts keep theirs: their unit
+ * includes Kotlin text, which only `kv resolve` reads. Throws [SidecarException] if [text] does not parse.
  */
 fun restamped(
     file: String,

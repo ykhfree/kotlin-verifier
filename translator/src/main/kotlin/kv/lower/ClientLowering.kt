@@ -2163,12 +2163,7 @@ private class ClientUnit(
         }
         if (sym is FirPropertySymbol && sym.resolvedStatus.isConst) {
             markAll(x)
-            val init = sym.resolvedInitializer as? FirLiteralExpression ?: return unsupported("const ${sym.name}", "its value is not a literal", x)
-            return when (val v = init.value) {
-                is Boolean -> BoolLit(v, pos)
-                is Number -> IntLit(v.toLong(), pos)
-                else -> unsupported("const ${sym.name}", "the const's type is not part of the model", x)
-            }
+            return constLiteral(sym, pos) ?: unsupported("const ${sym.name}", "its value is not a Boolean or integer literal", x)
         }
         // A property of a caught exception: the exception is no value of the model.
         (unwrap(x.dispatchReceiver) as? FirPropertyAccessExpression)?.let { r ->

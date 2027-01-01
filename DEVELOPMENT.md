@@ -39,7 +39,8 @@ cd translator
 |---|---|
 | `translator/` | 도구 본체 (Kotlin, Gradle). `src/main/kotlin/kv/`, 스크립트는 `scripts/` |
 | `examples/session-cache/` | `README.md` "처음부터 따라하기"의 예제 (aspect 캐시 모양) |
-| `specs/reqshield/` | req-shield의 서명된 sidecar 명세 (sidecar 예이자 테스트 입력) |
+| `specs/reqshield/` | req-shield `2e792d2`의 서명된 sidecar 명세 (sidecar 예이자 테스트 입력) |
+| `specs/reqshield-latest/` | req-shield `9364fcd`의 `KeyLocalLock` 세 모듈 명세. `key part this.keyScope`에 아직 서명이 없어서 `kv verify`는 `unreviewed` 오류로 끝난다 |
 | `translator/src/test/fixtures/req-shield/` | req-shield 실험에서 가져온 테스트 입력: 손 Viper 모델(`spike/`), 파일럿 초안(`pilot-c/`), 명세 스냅숏(`specdraft/`), AI가 쓴 구현(`aicode/`) |
 | `upstream/` | SnaKt 저장소의 기존 이슈에 남길 댓글 초안 (게시하지 않음) |
 

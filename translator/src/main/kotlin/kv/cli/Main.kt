@@ -207,7 +207,8 @@ private fun formatClient(c: ClientSite): List<String> {
 
 /**
  * Runs [Frontend.resolve] for the commands that take a sidecar; null after reporting a usage error, a compile error or
- * sidecar errors. [onLowered] reads the FIR after the lowering.
+ * sidecar errors. It reports the resolver's warnings first, with or without errors. [onLowered] reads the FIR after the
+ * lowering.
  */
 private fun resolved(
     command: String,
@@ -227,6 +228,7 @@ private fun resolved(
         err.println("kv: compilation failed")
         return null to 1
     }
+    outcome.warnings.forEach { err.println("${it.pos}: warning[${it.code}]: ${it.message}") }
     if (outcome.errors.isNotEmpty()) {
         outcome.errors.forEach { err.println(it) }
         return null to 1

@@ -157,6 +157,13 @@ class WellFormedTest {
         assertOnly("W5", withBody(edit({ it is Nondet }) { listOf(label, it) }))
     }
 
+    @Test
+    fun `W5 accepts a generate into a local of its non-null type and rejects a nullable one (G1)`() {
+        fun generate(local: KType.Abs) = Generate(Local("gen__180", local, p(180, 17)), Abs("Token", false), "nextToken", p(180, 17))
+        assertValid(withBody(edit({ it is Nondet }) { listOf(generate(Abs("Token", false)), it) }))
+        assertOnly("W5", withBody(edit({ it is Nondet }) { listOf(generate(Abs("Token", true)), it) }))
+    }
+
     // ---- W6 ----
 
     @Test

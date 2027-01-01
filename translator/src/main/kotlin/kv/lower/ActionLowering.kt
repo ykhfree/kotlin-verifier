@@ -2,10 +2,13 @@ package kv.lower
 
 import kv.frontend.FoundAction
 import kv.frontend.MapCall
+import kv.frontend.keyAtoms
 import kv.kvir.ActionKind
 import kv.kvir.Computed
 import kv.kvir.Elvis
+import kv.kvir.Fast
 import kv.kvir.Fresh
+import kv.kvir.Generate
 import kv.kvir.ModuleKind
 import kv.kvir.NullLit
 import kv.kvir.RacyGet
@@ -49,6 +52,7 @@ import kv.kvir.NondetCall
 import kv.kvir.Not
 import kv.kvir.ObjClass
 import kv.kvir.Or
+import kv.kvir.OutsideRead
 import kv.kvir.Pos
 import kv.kvir.RacyRead
 import kv.kvir.Reservation
@@ -65,6 +69,7 @@ import kv.model.Returns
 import kv.model.Role
 import kv.model.TrustedModels
 import kv.sidecar.FreeSource
+import kv.sidecar.KeySource
 import kv.sidecar.OperationDecl
 import kv.sidecar.Selector
 import kv.sidecar.TrustedDecl
@@ -79,6 +84,8 @@ import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
 import org.jetbrains.kotlin.fir.declarations.FirProperty
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 import org.jetbrains.kotlin.fir.declarations.FirValueParameter
+import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertyAccessor
+import org.jetbrains.kotlin.fir.declarations.utils.isConst
 import org.jetbrains.kotlin.fir.declarations.utils.isInterface
 import org.jetbrains.kotlin.fir.declarations.utils.visibility
 import org.jetbrains.kotlin.fir.expressions.FirAnonymousFunctionExpression
@@ -113,6 +120,7 @@ import org.jetbrains.kotlin.fir.expressions.FirWhileLoop
 import org.jetbrains.kotlin.fir.expressions.arguments
 import org.jetbrains.kotlin.fir.expressions.resolvedArgumentMapping
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
@@ -128,6 +136,7 @@ import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.fir.declarations.FirDeclaration
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.ConstantValueKind
 import java.util.IdentityHashMap
 
@@ -149,6 +158,8 @@ internal class Lowered(
     val inputs: List<Pair<String, FirElement>>,
     /** The operation's reserve step (DESIGN-D.md 6.2); null without one. */
     val reserve: Reserve? = null,
+    /** G3: the operation's fast path (DESIGN-v0.md 2.15); null without one. */
+    val fast: Fast? = null,
 )
 
 /** A Kotlin position for a report: `File.kt:line:col`. */
@@ -159,6 +170,27 @@ internal fun unsupportedDiagnostic(
     u: Unsupported,
     action: String,
 ) = Diagnostic("U${u.pos.line}_${u.pos.col}", DiagnosticKind.UNSUPPORTED, "UNSUPPORTED ${u.what} in action $action at ${where(u.pos)}: ${u.reason}", u.pos)
+
+/** The value classes of an outside property that a read turns into a free value ([outsideProperty]). */
+private val SCALAR_CLASSES = setOf("kotlin/Int", "kotlin/Long", "kotlin/Boolean")
+
+/**
+ * True if [sym] is a property of another object or a top-level property, with an Int, Long or Boolean value
+ * (DESIGN-v0.md 2.12 rule 6), read through its backing field: no custom getter, no delegate, no extension receiver.
+ * The properties of [moduleClass] stay out: a forgotten `state` line must not turn into an arbitrary value.
+ * The lowering and the resolver of `free NAME = read P` (rule 8) both use it.
+ */
+@OptIn(SymbolInternals::class)
+internal fun outsideProperty(
+    sym: FirPropertySymbol,
+    moduleClass: ClassId,
+): Boolean {
+    if (sym.isLocal || sym.callableId?.classId == moduleClass) return false
+    // A custom getter runs unaudited code inside the action. A delegated or extension property has one too.
+    if (sym.fir.getter.let { it != null && it !is FirDefaultPropertyAccessor }) return false
+    val type = sym.resolvedReturnType
+    return !type.isMarkedNullable && type.classId?.asString() in SCALAR_CLASSES
+}
 
 /** How the statements of a block end: no path exits, every path exits, one branch of its last `if` exits, or other. */
 private enum class Exits { NONE, ALL, SPLIT, MIXED }
@@ -357,6 +389,7 @@ internal class ActionLowering(
         val result: Local?
         val opBody: List<Stmt>
         val body: List<Stmt>
+        var fast: Fast? = null
         if (ctx.kind == ModuleKind.INSTANCE && op?.selector is Selector.Fun && fn != null) {
             // DESIGN-B.md 2.6: the section is lowered in source order; the action where its call is.
             result = sectionResult(fn)
@@ -366,9 +399,14 @@ internal class ActionLowering(
         } else {
             body = actionBody()
             actionValue = actionValueOutside()
-            val r = operationResult(operationScope())
+            val scope = operationScope()
+            val site = fastSite(scope)
+            // After a fast path that breaks the shape, the action is unsupported: its returns need no second report.
+            val r = if (site is FastRejected) null else operationResult(scope, (site as? FastSite)?.ret)
             result = r?.first
             opBody = listOf(RunAction(at), Return(r?.second, r?.second?.pos ?: at))
+            // An early return without its fast path would be dropped: a fast path without a translation is unsupported.
+            fast = (site as? FastSite)?.let { lowerFast(it, r?.first?.type) ?: unsupported("fast path", "a part of the fast path has no translation", it.statements.last(), inAction = false) }
         }
         namedFreeValues()
         // DESIGN-D.md 6.2: the reserved val is a parameter of the action method even if nothing reads it.
@@ -403,7 +441,7 @@ internal class ActionLowering(
         // After an unsupported construct the section is not emitted (W12): it keeps the plain shape.
         val section = if (ok) normalize(opBody) else listOf(RunAction(at), Return(null, at))
         val reserve = reserveSite?.let { site -> reserved?.let { reserve(site, it) } }
-        return Lowered(action, cells.values.toList(), result.takeIf { ok }, section, freeSources, cells.keys, helpers, inputs(), reserve)
+        return Lowered(action, cells.values.toList(), result.takeIf { ok }, section, freeSources, cells.keys, helpers, inputs(), reserve, fast.takeIf { ok })
     }
 
     /**
@@ -417,6 +455,80 @@ internal class ActionLowering(
         val nodes = ctx.index.subtree(site.decl) + site.helper?.let { ctx.index.subtree(it) }.orEmpty()
         val pos = ctx.posOf(site.increment)
         return Reserve(local, site.counter, pos, site.template?.let(ctx::posOf), ctx.assumption(site.increment), nodes.toSet(), sourceText(site.increment))
+    }
+
+    // ---- G3: the fast path (DESIGN-v0.md 2.15) ----
+
+    /** The value of each FIR element that the fast path lowered first: its one field read. [expr] returns it. */
+    private val preset = IdentityHashMap<FirElement, Expr>()
+
+    /**
+     * The fast path of a `fun` operation of an object module, found in [scope]; null without the `use` line, without an
+     * early return, or after a report (the action is then unsupported).
+     */
+    private fun fastSite(scope: FirFunction?): FastFound? {
+        if (TrustedModels.LINEARIZABLE_GET !in ctx.uses || scope == null) return null
+        return when (val f = findFastPath(ctx, scope, call, map)) {
+            is FastRejected -> f.also { unsupported("fast path", it.reason, it.at, inAction = false) }
+            else -> f
+        }
+    }
+
+    /**
+     * The KVIR of [site]: the get of the read key, then `if (v != null) { let x := v.f; if (c) return L }`. The early
+     * return gives the literal as a value of the result type [resultType]. The key argument stays in the ledger, as
+     * the action's does; every other node of the fast path is translated. The shape rule is checked on the result
+     * ([fastPathViolations]). Null after a report.
+     */
+    private fun lowerFast(
+        site: FastSite,
+        resultType: KType?,
+    ): Fast? {
+        val keyArg = site.get.arguments.single()
+        val pos = ctx.posOf(site.statements.last())
+        val readKey = if (sameKey(keyArg)) null else temp("key", map.key, ctx.posOf(keyArg))
+        mark(site.get)
+        val get = collect { racyGet(site.get, map, Var(readKey ?: key.local, ctx.posOf(keyArg))) }.singleOrNull() as? RacyGet ?: return null
+        locals[site.binder] = get.v
+        val test = site.nullTest?.let { expr(it) ?: return null } ?: Cmp(CmpOp.NE, Var(get.v, pos), NullLit(get.v.type, pos), pos)
+        val value =
+            when {
+                op?.result == null -> null
+                resultType == null -> return null
+                else -> ctx.literal(site.lit, resultType, ctx.posOf(site.lit)) ?: return unsupported("fast path", "the early return gives ${sourceText(site.lit)}, which is not a $resultType (item 4)", site.lit, inAction = false)
+            }
+        var ok = true
+        val then =
+            collect {
+                site.fieldRead?.let { r ->
+                    val read = read(r) as? FieldRead ?: return@collect run { ok = false }
+                    val x = temp(read.field.name, read.field.type, read.pos)
+                    out += Let(x, read, false, read.pos)
+                    preset[r] = Var(x, read.pos)
+                }
+                // Without a condition, the leaf tests `true`: the null test alone takes the early return.
+                val c = site.cond?.let { expr(it) ?: return@collect run { ok = false } } ?: BoolLit(true, ctx.posOf(site.ret))
+                out += If(c, listOf(Return(value, ctx.posOf(site.ret))), emptyList(), c.pos)
+            }
+        if (!ok) return null
+        val keyNodes = ctx.index.subtree(keyArg).toSet()
+        site.statements.forEach { translated += ctx.index.subtree(it) - keyNodes }
+        return Fast(get, listOf(If(test, then, emptyList(), pos)), readKey, pos)
+    }
+
+    /**
+     * The read key rule (DESIGN-v0.md 2.15): the get reads the action key k if [e] reads the same immutable local or
+     * parameter as the action's key argument, or calls the key function of the key clause with the same atoms.
+     */
+    private fun sameKey(e: FirExpression): Boolean {
+        fun immutable(x: FirExpression?) = (unwrap(x) as? FirPropertyAccessExpression)?.let { ctx.calleeOf(it) }?.takeIf { s -> s is FirValueParameterSymbol || s is FirPropertySymbol && s.isLocal && s.isVal }
+        val local = immutable(found.key)
+        if (local != null && local == immutable(e)) return true
+        val fn = (op?.key?.source as? KeySource.Call)?.let { ctx.resolver.trusted[it.fn.text] } ?: return false
+        val reads = ctx.resolver.keyReads[fn] ?: return false
+        val own = found.inClass?.symbol
+        // The resolver checked that the action key has the atoms of the clause, so they are not null.
+        return keyAtoms(e, fn, reads, own) == keyAtoms(found.key, fn, reads, own)
     }
 
     /**
@@ -1012,6 +1124,7 @@ internal class ActionLowering(
         e: FirExpression,
         expected: KType? = null,
     ): Expr? {
+        preset[e]?.let { return it }
         val pos = ctx.posOf(e)
         return when (e) {
             is FirSmartCastExpression -> stripSmartCasts(e)?.let { expr(it, expected) }
@@ -1091,6 +1204,13 @@ internal class ActionLowering(
             markAll(e)
             return IntLit(v, pos)
         }
+        // A const of a Boolean or integer literal: its value, as in a client module (DESIGN-v0.md 2.12 rule 7).
+        if (sym is FirPropertySymbol && sym.resolvedStatus.isConst) {
+            constLiteral(sym, pos)?.let {
+                markAll(e)
+                return it
+            }
+        }
         val field = ctx.fieldOf(sym)
         return when {
             sym is FirValueParameterSymbol || sym is FirPropertySymbol && sym.isLocal -> captured(sym, e)
@@ -1101,8 +1221,36 @@ internal class ActionLowering(
                 markAll(e.dispatchReceiver)
                 freeValue(sym, e) { local -> InstanceVal(sym.name.asString(), local.pos) }
             }
-            else -> unsupported("read of ${describe(sym)}", "a property outside the model; only immutable properties of the receiver instance are free values (DESIGN-v0.md 2.12)", e)
+            sym is FirPropertySymbol && outsideScalar(e, sym) -> outsideRead(sym, e)
+            else -> unsupported("read of ${describe(sym)}", "a property outside the model; only immutable properties of the receiver instance, and Int, Long or Boolean properties of other objects, are free values (DESIGN-v0.md 2.12)", e)
         }
+    }
+
+    /** True if [e] reads an [outsideProperty] without a receiver object: through a class name or none. */
+    private fun outsideScalar(
+        e: FirPropertyAccessExpression,
+        sym: FirPropertySymbol,
+    ): Boolean = e.dispatchReceiver.let { it == null || it is FirResolvedQualifier } && outsideProperty(sym, ctx.moduleClass.symbol.classId)
+
+    /**
+     * Each read of an outside property is a new free value: another thread may write the property between reads.
+     * A `free NAME = read` item names the one read of the operation; a second read is unsupported (DESIGN-v0.md
+     * 2.12 rule 8).
+     */
+    private fun outsideRead(
+        sym: FirPropertySymbol,
+        e: FirPropertyAccessExpression,
+    ): Expr? {
+        markAll(e)
+        val type = ktype(sym.resolvedReturnType, sym, e) ?: return null
+        val pos = ctx.posOf(e)
+        val name = named.find { (item, target) -> item.source is FreeSource.Read && target == sym }?.first?.names?.single()?.text
+        if (name != null && sym in free) return unsupported("second read of ${describe(sym)}", "free $name names one read, and each read is its own value (DESIGN-v0.md 2.12 rules 6, 8)", e)
+        val local = Local(name?.also { names += it } ?: fresh("${sym.name.asString()}__${pos.line}"), type, pos)
+        // The named read is keyed by its property, so that a second read finds it. A helper inlined twice reads e
+        // twice; its second read is keyed by its own local.
+        free[if (name != null) sym else if (e in free) local else e] = FreeValue(local, OutsideRead(describe(sym), pos), name, sourceText(e))
+        return Var(local, pos)
     }
 
     /** True if [decl] is in the lambda or in a helper being inlined. */
@@ -1625,7 +1773,15 @@ internal class ActionLowering(
         val model = describe(ctx.calleeOf(c))
         markAll(c.dispatchReceiver)
         if (t.fresh != null || t.throws) return freshOrThrowing(c, t, valueUsed)
+        // G1: only an action can mark a generated value; outside one, it would need a reservation (DESIGN-D.md gPend).
+        // G1: only an object module has the ghost record that marks a generated value; an instance module has none.
+        if (t.unique != null && ctx.kind == ModuleKind.INSTANCE) return unsupported("call to generator $model", "the tool translates a call of a '= unique' generator only inside an action of an object module, whose ghost record marks the value", c)
         if (c.arguments.map { expr(it) }.any { it == null }) return null
+        t.unique?.let { type ->
+            val v = temp(t.shortName, KType.Abs(type.text, false), pos)
+            out += Generate(v, KType.Abs(type.text, false), model, pos)
+            return Var(v, pos)
+        }
         if (t.clock) {
             val n = temp(t.shortName, KType.IntT, pos)
             out += Nondet(listOf(n), model, pos)
@@ -1906,9 +2062,12 @@ internal class ActionLowering(
     /**
      * The operation result (W10): the one final `return` in [scope], which is the operation function or its
      * Mono.fromCallable lambda (whose last expression is a return; DESIGN-v0.md 8.3). Its value reads cells, constants
-     * and the reserved val ([resultValue]).
+     * and the reserved val ([resultValue]). The early return of the fast path [fastReturn] (G3) does not count.
      */
-    private fun operationResult(scope: FirFunction?): Pair<Local, Expr>? {
+    private fun operationResult(
+        scope: FirFunction?,
+        fastReturn: FirReturnExpression?,
+    ): Pair<Local, Expr>? {
         val item = op?.result ?: return null
         val fn = found.inFunction
 
@@ -1926,7 +2085,7 @@ internal class ActionLowering(
         scope.body?.accept(
             object : FirVisitorVoid() {
                 override fun visitElement(element: FirElement) {
-                    if (element is FirReturnExpression && element.target.labeledElement === scope) returns += element
+                    if (element is FirReturnExpression && element.target.labeledElement === scope && element !== fastReturn) returns += element
                     element.acceptChildren(this)
                 }
             },
@@ -1995,8 +2154,9 @@ internal class ActionLowering(
 
     /**
      * Named free values the action does not read are parameters too (DESIGN-v0.md 2.12 rule 3). So are the names of
-     * a `free ... = call F` item when the operation makes no call to F: an INFO says that the code does not use them
-     * (DESIGN-B.md 5.3 rule 6), so that a mutant that drops the call is FAILED, not ERROR.
+     * a `free ... = call F` item when the operation makes no call to F, and the name of a `free ... = read P` item
+     * when the operation makes no read of P: an INFO says that the code does not use them (DESIGN-B.md 5.3 rule 6,
+     * DESIGN-v0.md 2.12 rule 8), so that a mutant that drops the call or the read is FAILED, not ERROR.
      */
     private fun namedFreeValues() {
         for (item in op?.free.orEmpty()) {
@@ -2014,6 +2174,14 @@ internal class ActionLowering(
         for ((item, target) in named) {
             val sym = target as? FirBasedSymbol<*> ?: continue
             if (sym in free || sym in locals) continue
+            if (item.source is FreeSource.Read) {
+                val name = item.names.single().text
+                names += name
+                val type = if ((sym as FirPropertySymbol).resolvedReturnType.classId?.asString() == "kotlin/Boolean") KType.BoolT else KType.IntT
+                free[sym] = FreeValue(Local(name, type, at), OutsideRead(describe(sym), at), name, item.source.name.text)
+                ctx.diagnostics += Diagnostic("I${at.line}_${at.col}", DiagnosticKind.INFO, "free $name = read ${item.source.name.text}: operation ${op!!.name.text} makes no read of it, so the code does not use this parameter (DESIGN-v0.md 2.12 rule 8)", at)
+                continue
+            }
             val decl = ctx.declarationOf(sym) ?: continue
             // The declaration is outside the action and its nodes are in the ledger: a type problem is reported
             // at it without marking it translated (W14).
@@ -2399,10 +2567,14 @@ internal class ActionLowering(
         return value?.let { expr(it) } ?: unsupported("lambda value", "the lambda does not end with a value", last)
     }
 
-    /** A read of a state map in the section (DESIGN-B.md 2.4): get or containsKey, with the set-once contract before the action. */
+    /**
+     * A read of a state map in the section (DESIGN-B.md 2.4): get or containsKey, with the set-once contract before the
+     * action. A fast path (G3) gives the [key] it reads; else the key argument is lowered.
+     */
     private fun racyGet(
         c: FirFunctionCall,
         m: MapVar,
+        key: Expr? = null,
     ): Expr? {
         markAll(c.dispatchReceiver)
         val pos = ctx.posOf(c)
@@ -2410,7 +2582,7 @@ internal class ActionLowering(
             ?: return unsupported("${m.kotlin}.${ctx.calleeOf(c)?.callableId?.callableName}", "the operation section reads a state map only with get and containsKey (DESIGN-B.md 2.4)", c)
         if (!useCheck(entry, c)) return null
         val keyArg = c.arguments.singleOrNull() ?: return unsupported("racy read", "the read takes one key", c)
-        val k = expr(keyArg, m.key) ?: return null
+        val k = key ?: expr(keyArg, m.key) ?: return null
         val contains = entry.name == "containsKey"
         val v = temp("v", if (contains) KType.BoolT else KType.RefT(m.valueClass, true), pos)
         out += RacyGet(v, m, k, contains, contract = m.setOnce != null && !ran, pos = pos)

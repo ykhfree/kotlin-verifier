@@ -1,12 +1,15 @@
 package kv.frontend
 
 import kv.kvir.Pos
+import kv.lower.outsideProperty
 import kv.lower.sourceText
 import kv.model.TrustedModels
 import kv.sidecar.ClassDecl
 import kv.sidecar.EnumDecl
 import kv.sidecar.HoleDecl
+import kv.sidecar.KeyArg
 import kv.sidecar.KeyItem
+import kv.sidecar.KeyPartDecl
 import kv.sidecar.KeySource
 import kv.sidecar.Name as SidecarName
 import kv.sidecar.FieldDecl
@@ -28,15 +31,30 @@ import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess
+import org.jetbrains.kotlin.fir.declarations.FirAnonymousInitializer
+import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.declarations.FirConstructor
+import org.jetbrains.kotlin.fir.declarations.FirDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
 import org.jetbrains.kotlin.fir.declarations.FirFile
+import org.jetbrains.kotlin.fir.declarations.FirFunction
 import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
 import org.jetbrains.kotlin.fir.declarations.FirProperty
 import org.jetbrains.kotlin.fir.declarations.FirResolvedImport
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
+import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertyAccessor
+import org.jetbrains.kotlin.fir.declarations.utils.isConst
 import org.jetbrains.kotlin.fir.expressions.FirBlock
+import org.jetbrains.kotlin.fir.expressions.FirCallableReferenceAccess
 import org.jetbrains.kotlin.fir.expressions.FirDoWhileLoop
+import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.FirFunctionCall
+import org.jetbrains.kotlin.fir.expressions.FirLiteralExpression
+import org.jetbrains.kotlin.fir.expressions.FirPropertyAccessExpression
+import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
+import org.jetbrains.kotlin.fir.expressions.FirReturnExpression
+import org.jetbrains.kotlin.fir.expressions.FirThisReceiverExpression
+import org.jetbrains.kotlin.fir.expressions.FirVariableAssignment
 import org.jetbrains.kotlin.fir.expressions.FirWhileLoop
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
@@ -44,6 +62,7 @@ import org.jetbrains.kotlin.fir.resolve.providers.firProvider
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
 import org.jetbrains.kotlin.fir.scopes.unsubstitutedScope
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirEnumEntrySymbol
@@ -58,8 +77,10 @@ import org.jetbrains.kotlin.fir.types.classId
 import org.jetbrains.kotlin.fir.types.isMarkedNullable
 import org.jetbrains.kotlin.fir.types.lowerBoundIfFlexible
 import org.jetbrains.kotlin.fir.types.type
+import org.jetbrains.kotlin.fir.unwrapFakeOverrides
 import org.jetbrains.kotlin.fir.unwrapSubstitutionOverrides
 import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
+import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -87,11 +108,14 @@ data class Resolution(
     /** Each translatable operation's action: its compute call. */
     val actions: Map<String, ActionSite>,
     val unsupported: List<UnsupportedOperation>,
+    /** Findings that are no errors, such as key-part-empty (DESIGN-v0.md 4.2 "key part"). */
+    val warnings: List<SidecarError> = emptyList(),
 )
 
 private val CHM = ClassId.fromString("java/util/concurrent/ConcurrentHashMap")
 private val ATOMIC_LONG = ClassId.fromString("java/util/concurrent/atomic/AtomicLong")
 private val STRING = ClassId.fromString("kotlin/String")
+private val ENUM_NAME = CallableId(ClassId.fromString("kotlin/Enum"), Name.identifier("name"))
 
 private val LONG = ClassId.fromString("kotlin/Long")
 private val INT = ClassId.fromString("kotlin/Int")
@@ -134,6 +158,7 @@ class SidecarResolver(
     private val reviewRoot: java.io.File? = null,
 ) {
     private val errors = mutableListOf<SidecarError>()
+    private val warnings = mutableListOf<SidecarError>()
     private val bindings = mutableListOf<Binding>()
     private val unsupported = mutableListOf<UnsupportedOperation>()
     private val actions = linkedMapOf<String, ActionSite>()
@@ -144,6 +169,12 @@ class SidecarResolver(
     internal val classes = mutableMapOf<String, FirRegularClassSymbol>()
     internal val trusted = mutableMapOf<String, FirNamedFunctionSymbol>()
     internal val states = mutableMapOf<String, FirPropertySymbol>()
+
+    /** Property name of each `key part` to its Kotlin property. */
+    private val keyParts = mutableMapOf<String, FirPropertySymbol>()
+
+    /** Each key function with the key parts its `reads` names, in order; missing if one did not resolve. */
+    internal val keyReads = mutableMapOf<FirNamedFunctionSymbol, List<FirPropertySymbol>>()
 
     /** Sidecar class and field name to the Kotlin property. */
     internal val fields = mutableMapOf<Pair<String, String>, FirPropertySymbol>()
@@ -181,10 +212,11 @@ class SidecarResolver(
         }
         sidecar.classes.forEach(::cls)
         sidecar.states.forEach(::state)
+        sidecar.keyParts.forEach(::keyPart)
         sidecar.trusted.forEach(::trustedFun)
         val claimed = mutableMapOf<FoundAction, String>()
         sidecar.operations.forEach { operation(it, claimed) }
-        return Resolution(bindings, actions, unsupported) to errors
+        return Resolution(bindings, actions, unsupported, warnings) to errors
     }
 
     // ---- client modules (DESIGN-E 6.1, 6.2, 6.10 E1) ----
@@ -738,6 +770,7 @@ class SidecarResolver(
                 bind("trusted ${t.shortName}", t.pos, match.single())
                 freshType(t, match.single())
                 reviewed(t, match.single())
+                if (t.key) keyFunction(t, match.single())
             }
             candidates.isEmpty() -> err(t.fn.pos, "unresolved", "no function '${t.fn.text}'")
             else -> err(t.fn.pos, "unresolved", "no '${t.fn.text}' takes ($wanted); candidates take ${candidates.map(::signature)}")
@@ -749,6 +782,8 @@ class SidecarResolver(
      * declaration of [fn] from its first modifier keyword (else `fun`) to its end. A function of the compiled sources is read from its file; a library
      * function from its source under [reviewRoot] ([ReviewedSource.library]). A missing fingerprint, a stale one
      * (`stale-review`) and a source that cannot be found are errors; the messages carry the fingerprint of the text now.
+     * The unit of a `= unique` generator (G1) also holds the declarations of [ReviewedSource.closure]. A generator that is
+     * not a top-level function, or whose unit names a declaration with state that is not private, is `unique-closure`.
      */
     private fun reviewed(
         t: TrustedDecl,
@@ -781,7 +816,17 @@ class SidecarResolver(
                 "trusted fun ${t.shortName}: ${if (found.isEmpty()) "no" else "${found.size}"} source declaration(s) of ${id.asSingleFqName()} with ${fn.valueParameterSymbols.size} parameter(s)" +
                     (reviewRoot?.let { " under $it" } ?: ""),
             )
-        fingerprint(t, "trusted fun", decl.reviewedText, "the declaration at ${decl.where}")
+        if (t.unique == null) return fingerprint(t, "trusted fun", decl.reviewedText, "the declaration at ${decl.where}")
+        // G1: a generator keeps its state in private top-level declarations, so its unit holds them and the code that uses them.
+        if (decl.classes.isNotEmpty()) {
+            return err(at, "unique-closure", "generator ${t.shortName} at ${decl.where} is a member of ${decl.classes.joinToString(".")}: the review covers only state in private top-level declarations. Make it a top-level function")
+        }
+        val (own, open) = ReviewedSource.closure(decl)
+        if (open.isNotEmpty()) {
+            return err(at, "unique-closure", "generator ${t.shortName} at ${decl.where} and its reviewed declarations name ${open.joinToString { it.name }}, which can hold state and is not private: code outside the review can change that state, so the review cannot vouch that no call repeats a value")
+        }
+        val kotlin = (listOf(decl.reviewedText) + own.map { it.reviewedText }).joinToString("\n")
+        fingerprint(t, "trusted fun", kotlin, "the declaration at ${decl.where} and the ${own.size} top-level declaration(s) of its file that it names or that use its private state (${own.joinToString { it.name }})")
     }
 
     /**
@@ -794,14 +839,23 @@ class SidecarResolver(
         what: String,
         kotlin: String,
         unit: String,
+    ) = fingerprint("$what ${t.shortName}", t.contract, t.sha256, t.reviewPos ?: t.pos, kotlin, unit)
+
+    /** [fingerprint] of the declaration [subject] with [contract], whose note records [sha256] at [at]. */
+    private fun fingerprint(
+        subject: String,
+        contract: String,
+        sha256: String?,
+        at: SPos,
+        kotlin: String,
+        unit: String,
     ) {
-        val at = t.reviewPos ?: t.pos
-        val now = reviewFingerprint(if (sidecar.reviewIntent) stripComments(t.contract) + "\n" + kotlin else kotlin)
+        val now = reviewFingerprint(if (sidecar.reviewIntent) stripComments(contract) + "\n" + kotlin else kotlin)
         val covered = if (sidecar.reviewIntent) "the contract and $unit" else unit
-        when (t.sha256) {
-            null -> err(at, "missing-fingerprint", "the reviewed note of $what ${t.shortName} has no fingerprint: write sha256 \"$now\" ($covered) after it once a person has read it")
+        when (sha256) {
+            null -> err(at, "missing-fingerprint", "the reviewed note of $subject has no fingerprint: write sha256 \"$now\" ($covered) after it once a person has read it")
             now -> Unit
-            else -> err(at, "stale-review", "$what ${t.shortName} changed after its review: the note records sha256 \"${t.sha256}\", $covered now has sha256 \"$now\"; a person must review it again")
+            else -> err(at, "stale-review", "$subject changed after its review: the note records sha256 \"$sha256\", $covered now has sha256 \"$now\"; a person must review it again")
         }
     }
 
@@ -816,6 +870,130 @@ class SidecarResolver(
         if (got.classId != want.classId || got.isMarkedNullable) {
             err(cls.pos, "kotlin-type", "trusted fun ${t.shortName} returns fresh ${cls.text}, a ${want.classId.asSingleFqName()}, but ${t.fn.text} returns ${typeText(got)}")
         }
+    }
+
+    // ---- key parts and key functions (DESIGN-v0.md 4.2 "key part") ----
+
+    /**
+     * `key part this.P prefix-free`: P is a private property with the default getter, of the module class or its outer
+     * class. Only its initializer, and the constructors and init blocks of its class on `this`, may write it. So a key
+     * that one object computes twice is the same key. The note's fingerprint covers the contract, the property
+     * declaration and the constructors and init blocks that write P, not the code that calls the constructors.
+     */
+    @OptIn(SymbolInternals::class)
+    private fun keyPart(p: KeyPartDecl) {
+        val what = "key part this.${p.property.text}"
+        val (cls, prop) =
+            listOfNotNull(module.symbol, outer).firstNotNullOfOrNull { c -> members(c, p.property.text, FirPropertySymbol::class).firstOrNull()?.let { c to it } }
+                ?: return err(p.property.pos, "unresolved", "$what: neither module class ${module.name} nor its outer class has a property '${p.property.text}'")
+        bind(what, p.pos, prop)
+        // A property without a backing field has a custom getter or a delegate, so the getter test covers it.
+        val customGetter = prop.fir.getter.let { it != null && it !is FirDefaultPropertyAccessor }
+        if (prop.resolvedStatus.visibility != Visibilities.Private || customGetter) {
+            return err(p.property.pos, "key-part", "$what: '${p.property.text}' must be a private property with a backing field and the default getter, so that only its class writes it and each read gives the stored value")
+        }
+        val writes = keyPartWrites(cls.fir, prop, p)
+        keyParts[p.property.text] = prop
+        val other = writes.firstOrNull { (writer, write) -> writer is FirConstructor && (write.rValue as? FirLiteralExpression)?.value != "" }
+        if ((prop.fir.initializer as? FirLiteralExpression)?.value == "" && other != null) {
+            warnings += SidecarError(p.pos, "key-part-empty", "$what: its initializer is \"\", and a constructor writes another value at ${file.name}:${positions.of(other.second.source)?.line}. If an object keeps \"\", the values are not prefix-free, because \"\" is a prefix of every value")
+        }
+        if (p.reviewed == null) return // under review intent reported as unreviewed
+        val path = file.sourceFile?.path ?: return err(p.pos, "review-source", "$what: the module file has no path")
+        val classes = cls.classId.relativeClassName.pathSegments().map { it.asString() }
+        val decl =
+            ReviewedSource.values(java.io.File(path)).singleOrNull { it.classes == classes && it.name == p.property.text }
+                ?: return err(p.pos, "review-source", "$what: no single source declaration of '${p.property.text}' in ${file.name}")
+        val inits = ReviewedSource.initializers(java.io.File(path))
+        val writers = writes.map { it.first }.distinct().map { w -> inits.find { it.start == w.source?.startOffset } ?: return err(p.pos, "review-source", "$what: no source text of a writer in ${file.name}") }
+        val kotlin = (listOf(decl.reviewedText) + writers.sortedBy { it.start }.map { it.reviewedText }).joinToString("\n")
+        fingerprint(what, p.contract, p.sha256, p.reviewPos ?: p.pos, kotlin, "the declaration at ${decl.where} and the ${writers.size} constructor(s) and init block(s) that write it")
+    }
+
+    /**
+     * The writes of [prop], the property of key part [p], in [cls], each with the constructor or init block of [cls] it
+     * is in. A write elsewhere or on another object, and a reference to [prop], is an error.
+     */
+    private fun keyPartWrites(
+        cls: FirRegularClass,
+        prop: FirPropertySymbol,
+        p: KeyPartDecl,
+    ): List<Pair<FirDeclaration, FirVariableAssignment>> {
+        val writes = mutableListOf<Pair<FirDeclaration, FirVariableAssignment>>()
+        val bad = mutableListOf<FirElement>()
+        // The enclosing functions, init blocks and classes, outermost first.
+        val scopes = ArrayDeque<FirElement>()
+        cls.accept(
+            object : FirVisitorVoid() {
+                override fun visitElement(element: FirElement) {
+                    val scope = element is FirFunction || element is FirAnonymousInitializer || element is FirClass
+                    if (scope) scopes.addLast(element)
+                    if (element is FirVariableAssignment && (element.lValue as? FirQualifiedAccessExpression)?.calleeReference?.toResolvedCallableSymbol() == prop) {
+                        val writer = scopes.last()
+                        val own = (writer is FirConstructor || writer is FirAnonymousInitializer) && scopes[scopes.size - 2] === cls
+                        if (own && isOwnThis((element.lValue as FirQualifiedAccessExpression).dispatchReceiver, cls.symbol)) writes += writer as FirDeclaration to element else bad += element
+                    }
+                    if (element is FirCallableReferenceAccess && element.calleeReference.toResolvedCallableSymbol() == prop) bad += element
+                    element.acceptChildren(this)
+                    if (scope) scopes.removeLast()
+                }
+            },
+        )
+        bad.forEach {
+            val at = positions.of(it.source)?.let { pos -> "${pos.line}:${pos.col}" }
+            err(p.property.pos, "key-part", "key part this.${p.property.text}: ${file.name}:$at writes or refers to '${prop.name}' outside the constructors and init blocks of ${cls.name}, or on another object. Only its initializer, and those on `this`, may write it")
+        }
+        return writes
+    }
+
+    /**
+     * The `reads` of key function [t] (DESIGN-v0.md 4.2 "key part"). If the body is one string template or
+     * concatenation ([receiverReads]), the properties it reads on `this` must be the `reads` entries (key-reads). The
+     * tool does not check a body of another form; the signature covers it. A call of [t] is a key only on the
+     * operation's own `this` ([keyAtoms]), so [t] reads the key parts of that object.
+     */
+    @OptIn(SymbolInternals::class)
+    private fun keyFunction(
+        t: TrustedDecl,
+        fn: FirNamedFunctionSymbol,
+    ) {
+        val reads = t.reads.map { keyParts[it.text] ?: return } // the key part is missing or wrong; that error is reported
+        keyReads[fn] = reads
+        val result = (fn.fir.body?.statements?.singleOrNull() as? FirReturnExpression)?.result ?: return
+        val inBody = receiverReads(result) ?: return
+        if (inBody != reads.toSet()) {
+            fun names(ps: Collection<FirPropertySymbol>) = ps.joinToString(prefix = "[", postfix = "]") { "this.${it.name}" }
+            err(t.reads.firstOrNull()?.pos ?: t.fn.pos, "key-reads", "key function ${t.shortName} reads ${names(inBody)} in its body, but its 'reads' names ${names(reads)}. Correct the code, or correct 'reads' and let a person review it")
+        }
+    }
+
+    /**
+     * The properties that the string template or concatenation [e] reads on `this`, if its operands are only literals,
+     * parameters, `.name` of enum parameters, `const val`s, such reads and nested templates or concatenations; null for
+     * another form.
+     */
+    private fun receiverReads(e: FirExpression): Set<FirPropertySymbol>? {
+        val out = mutableSetOf<FirPropertySymbol>()
+        for (part in concatenationParts(e) ?: return null) {
+            if (part is FirLiteralExpression) continue
+            if (concatenationParts(part) != null) {
+                out += receiverReads(part) ?: return null
+                continue
+            }
+            val read = part as? FirPropertyAccessExpression ?: return null
+            when (val sym = readSymbol(read)) {
+                is FirValueParameterSymbol -> Unit
+                is FirPropertySymbol ->
+                    when {
+                        sym.isConst -> Unit
+                        sym.unwrapFakeOverrides().callableId == ENUM_NAME && read.explicitReceiver?.let(::parameterRead) != null -> Unit
+                        read.dispatchReceiver is FirThisReceiverExpression && read.extensionReceiver == null -> out += sym
+                        else -> return null
+                    }
+                else -> return null
+            }
+        }
+        return out
     }
 
     // ---- operations ----
@@ -889,8 +1067,15 @@ class SidecarResolver(
                 is KeySource.Local -> isIterated(found.key)
                 is KeySource.Call -> {
                     val fn = trusted[src.fn.text] ?: return // the key function did not resolve; that error is reported
-                    val want = src.args.map { param(it) ?: return }
-                    keyCallArguments(found.key, fn) == want
+                    val reads = keyReads[fn] ?: return // a key part of its `reads` did not resolve; that error is reported
+                    val want =
+                        src.args.map { a ->
+                            when (a) {
+                                is KeyArg.Param -> param(a.name) ?: return
+                                is KeyArg.This -> keyParts[a.name.text] ?: return // that error is reported
+                            }
+                        }
+                    keyAtoms(found.key, fn, reads, found.inClass?.symbol) == want
                 }
             }
         val code = origin(found.key)
@@ -935,6 +1120,19 @@ class SidecarResolver(
                 if (call != null && duplicateFree(op, item, call, freeOf[op.name.text].orEmpty().map { it.first to it.second })) return
                 bind(what, item.pos, fn, call?.let { positions.of(it.source) } ?: posOf(fn))
                 if (call != null) freeOf.getOrPut(op.name.text) { mutableListOf() } += item to call
+            }
+            is FreeSource.Read -> {
+                // DESIGN-v0.md 2.12 rule 8: the property is one whose read the lowering turns into a free value.
+                val prop = lookupMember(name.split('.'), FirPropertySymbol::class).firstOrNull()
+                when {
+                    prop == null -> err(src.name.pos, "unresolved", "no property '$name' in the module object, its outer class, package $pkg or the imports of ${file.name}")
+                    !outsideProperty(prop, module.symbol.classId) ->
+                        err(src.name.pos, "free-read", "$what: ${describe(prop)} is not a free value when read; a read names an Int, Long or Boolean property of another object or file, with no custom getter (DESIGN-v0.md 2.12 rules 6, 8)")
+                    // An instance property, such as one of the outer class, is a field of some object, not an outside read.
+                    prop.callableId?.classId?.let { classSymbol(it)?.classKind != ClassKind.OBJECT } == true ->
+                        err(src.name.pos, "free-read", "$what: ${describe(prop)} is a property of a class instance; a read names a property of an object or a top-level property (DESIGN-v0.md 2.12 rule 8)")
+                    else -> freeBinding(op, item, prop, what)
+                }
             }
         }
     }

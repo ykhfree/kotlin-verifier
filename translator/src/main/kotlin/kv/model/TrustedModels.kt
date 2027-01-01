@@ -211,8 +211,20 @@ object TrustedModels {
             "AtomicBoolean" to mapOf(ATOMIC_BOOLEAN to "jdk.AtomicBoolean"),
         )
 
+    /**
+     * G3: a read-only fast path before the action (DESIGN-v0.md 2.15). It matches no callable: the racy `get` keeps
+     * the racyRead entry, and this `use` line only lets the tool read that get as a linearization point.
+     *   T1  get returns the value its key had at one instant of the call, or null if the key was unmapped then.
+     *       Corretto 21.0.10 src.zip ConcurrentHashMap.java:87-89 "Retrievals reflect the results of the most
+     *       recently <em>completed</em> update operations holding upon their onset."
+     *   T2  a read of a @Volatile field returns the last write in synchronization order, and a long does not tear.
+     *       JLS SE 21 17.4.4 "A write to a volatile variable v (§8.3.1.4) synchronizes-with all subsequent reads of
+     *       v by any thread"; 17.7 "Writes and reads of volatile long and double values are always atomic."
+     */
+    const val LINEARIZABLE_GET = "jdk.ConcurrentHashMap.linearizableGet"
+
     /** Names a sidecar may `use`; a conversion needs no `use`. */
-    val builtIn: Set<String> = entries.filter { it.role != Role.CONVERSION }.map { it.model }.toSet()
+    val builtIn: Set<String> = entries.filter { it.role != Role.CONVERSION }.map { it.model }.toSet() + LINEARIZABLE_GET
 
     /** Operations the models treat as unbounded Long arithmetic: each needs an ASSUMPTION diagnostic (W13). */
     val unboundedLongOps: Set<String> = entries.filter { it.unbounded }.map { it.op }.toSet()

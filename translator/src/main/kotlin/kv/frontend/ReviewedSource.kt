@@ -73,6 +73,48 @@ internal data class ParamDeclaration(
     val where: String get() = whereOf(file, source, nameStart)
 }
 
+/**
+ * A secondary constructor or an init block of a class of a Kotlin file: a writer of a key part (DESIGN-v0.md 4.2 "key
+ * part"). [start] and [end] bound the whole declaration; [reviewStart] is its first modifier keyword, else its keyword.
+ */
+internal data class InitDeclaration(
+    val start: Int,
+    val reviewStart: Int,
+    val end: Int,
+    val source: String,
+) {
+    /** The reviewed text: from the first modifier keyword (else `constructor` or `init`) to the end. */
+    val reviewedText: String get() = source.substring(reviewStart, end)
+}
+
+/**
+ * A top-level declaration of a Kotlin file: a function, property, class, object or type alias. [holdsState] is false
+ * for a function and a `const`, and true for all others: a `val` can point to a mutable object such as an AtomicLong,
+ * and an object or a companion has properties. [operator] is true for an operator function. [reviewStart] (its first
+ * modifier keyword, else its keyword) and [end] bound the reviewed text.
+ */
+internal data class TopLevelDeclaration(
+    val name: String,
+    val private: Boolean,
+    val holdsState: Boolean,
+    val operator: Boolean,
+    val reviewStart: Int,
+    val end: Int,
+    val source: String,
+) {
+    /** The reviewed text: from the first modifier keyword (else the declaration keyword) to the end. */
+    val reviewedText: String get() = source.substring(reviewStart, end)
+}
+
+/**
+ * What the review of a generator covers next to its declaration (G1). [unit] holds the declarations whose text is part of
+ * the review, in source order. [open] holds the declarations with state that the unit names and that are not private.
+ */
+internal data class GeneratorClosure(
+    val unit: List<TopLevelDeclaration>,
+    val open: List<TopLevelDeclaration>,
+)
+
 private fun whereOf(
     file: File,
     source: String,
@@ -178,6 +220,94 @@ internal object ReviewedSource {
         visit(tree.root)
         return out
     }
+
+    /** Every secondary constructor and init block of [file], in classes and objects at any depth. */
+    fun initializers(file: File): List<InitDeclaration> {
+        val text = file.readText()
+        val tree = KotlinLightParser.buildLightTree(text, null, null)
+        val out = mutableListOf<InitDeclaration>()
+
+        fun visit(node: LighterASTNode) {
+            for (child in tree.children(node)) {
+                when (child.tokenType) {
+                    KtNodeTypes.SECONDARY_CONSTRUCTOR, KtNodeTypes.CLASS_INITIALIZER -> {
+                        val parts = tree.children(child)
+                        val keyword = parts.firstOrNull { it.tokenType == KtTokens.CONSTRUCTOR_KEYWORD || it.tokenType == KtTokens.INIT_KEYWORD } ?: continue
+                        out += InitDeclaration(child.startOffset, tree.reviewStart(parts, keyword), child.endOffset, text)
+                    }
+                    KtNodeTypes.CLASS, KtNodeTypes.OBJECT_DECLARATION -> tree.children(child).filter { it.tokenType == KtNodeTypes.CLASS_BODY }.forEach(::visit)
+                }
+            }
+        }
+        visit(tree.root)
+        return out
+    }
+
+    /**
+     * The [GeneratorClosure] of the top-level function [decl] (G1). The unit holds these top-level declarations of its file:
+     * - each private one that [decl] or the unit names;
+     * - each one, private or not, that names a private declaration of the unit that has state or reaches it by names of
+     *   private declarations, because it can change that state.
+     *
+     * A name is the identifier of a reference, without backticks, so a local with the same name also counts. A call such
+     * as `a + b` or `a()` does not show the name of its function. So every declaration of the file counts as one that
+     * names each private operator function and each part of each import path. The tool does not follow a function that is
+     * not private.
+     */
+    fun closure(decl: FunDeclaration): GeneratorClosure {
+        val text = decl.source
+        val tree = KotlinLightParser.buildLightTree(text, null, null)
+
+        fun LighterASTNode.name() = text.substring(startOffset, endOffset).removeSurrounding("`")
+        val tops = mutableListOf<TopLevelDeclaration>()
+        for (child in tree.children(tree.root)) {
+            if (child.tokenType !in TOP_LEVEL) continue
+            val parts = tree.children(child)
+            val name = parts.firstOrNull { it.tokenType == KtTokens.IDENTIFIER } ?: continue
+            val keyword = parts.firstOrNull { it.tokenType in DECLARATION_KEYWORDS } ?: continue
+            val modifiers = parts.firstOrNull { it.tokenType == KtNodeTypes.MODIFIER_LIST }?.let { tree.children(it) }.orEmpty().map { it.tokenType }
+            val holdsState = keyword.tokenType != KtTokens.FUN_KEYWORD && KtTokens.CONST_KEYWORD !in modifiers
+            tops += TopLevelDeclaration(name.name(), KtTokens.PRIVATE_KEYWORD in modifiers, holdsState, KtTokens.OPERATOR_KEYWORD in modifiers, tree.reviewStart(parts, keyword), child.endOffset, text)
+        }
+        // The offset and the name of each reference of the file, and the names that count for every declaration.
+        val refs = mutableListOf<Pair<Int, String>>()
+        val everywhere = tops.filter { it.private && it.operator }.map { it.name }.toMutableSet()
+
+        fun collect(
+            node: LighterASTNode,
+            inImport: Boolean,
+        ) {
+            // An infix call holds its name in an OPERATION_REFERENCE.
+            if (node.tokenType == KtNodeTypes.REFERENCE_EXPRESSION || node.tokenType == KtNodeTypes.OPERATION_REFERENCE) {
+                if (inImport) everywhere += node.name() else refs += node.startOffset to node.name()
+            }
+            tree.children(node).forEach { collect(it, inImport || node.tokenType == KtNodeTypes.IMPORT_DIRECTIVE) }
+        }
+        collect(tree.root, false)
+
+        val names = tops.associateWith { d -> refs.filter { it.first in d.reviewStart until d.end }.map { it.second }.toSet() + everywhere }
+
+        // The private declarations that have state, or that name one that is in this set.
+        val stateful = tops.filter { it.private && it.holdsState }.toMutableSet()
+        do {
+            val grew = stateful.addAll(tops.filter { d -> d.private && stateful.any { it.name in names.getValue(d) } })
+        } while (grew)
+        val unit = mutableSetOf<TopLevelDeclaration>()
+        val open = mutableSetOf<TopLevelDeclaration>()
+
+        fun add(d: TopLevelDeclaration) {
+            if (!unit.add(d)) return
+            if (d in stateful) tops.filter { d.name in names.getValue(it) }.forEach(::add)
+            tops.filter { it.name in names.getValue(d) }.forEach { if (it.private) add(it) else if (it.holdsState) open += it }
+        }
+        val generator = tops.single { it.reviewStart == decl.reviewStart }
+        add(generator)
+        return GeneratorClosure((unit - generator).sortedBy { it.reviewStart }, open.sortedBy { it.reviewStart })
+    }
+
+    private val TOP_LEVEL = setOf(KtNodeTypes.FUN, KtNodeTypes.PROPERTY, KtNodeTypes.CLASS, KtNodeTypes.OBJECT_DECLARATION, KtNodeTypes.TYPEALIAS)
+    private val DECLARATION_KEYWORDS =
+        setOf(KtTokens.FUN_KEYWORD, KtTokens.VAL_KEYWORD, KtTokens.VAR_KEYWORD, KtTokens.CLASS_KEYWORD, KtTokens.INTERFACE_KEYWORD, KtTokens.OBJECT_KEYWORD, KtTokens.TYPE_ALIAS_KEYWORD)
 
     /** Where the reviewed text of a declaration with [parts] starts: its first modifier keyword, else [keyword]. */
     private fun FlyweightCapableTreeStructure<LighterASTNode>.reviewStart(

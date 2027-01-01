@@ -18,6 +18,7 @@ import kv.kvir.ObjClass
 import kv.kvir.ObjField
 import kv.kvir.Operation
 import kv.kvir.Origin
+import kv.kvir.OutsideRead
 import kv.kvir.Pos
 import kv.kvir.Return
 import kv.kvir.RunAction
@@ -68,7 +69,7 @@ fun sidecarModule(sidecar: Sidecar): SidecarModule {
             "Bool" -> KType.BoolT
             else -> abs(name)
         }
-    val types = sidecar.types.map { AbsType(it.name.text, it.template, it.kclass?.text?.replace('.', '/')) }
+    val types = sidecar.types.map { AbsType(it.name.text, it.template, it.kclass?.text?.replace('.', '/'), it.name.text in sidecar.generated) }
     val classes =
         sidecar.classes.map { c ->
             val fields =
@@ -109,6 +110,7 @@ fun sidecarModule(sidecar: Sidecar): SidecarModule {
                         is FreeSource.Call -> NondetCall(src.name.text, at)
                         is FreeSource.This -> InstanceVal(src.name.text, at)
                         is FreeSource.Local, is FreeSource.Param -> Captured(at)
+                        is FreeSource.Read -> OutsideRead(src.name.text, at)
                     }
                 val locals =
                     if (src is FreeSource.Call) {

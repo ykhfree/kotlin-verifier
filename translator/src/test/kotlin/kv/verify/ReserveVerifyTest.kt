@@ -162,6 +162,8 @@ class ReserveVerifyTest {
             assertEquals(ModuleVerdict.INCOMPLETE, r.verdict, "$name\n$text")
             assertEquals(Verdict.UNSUPPORTED, r.row("tryLock").verdict, "$name\n$text")
             assertTrue("Counter operations outside an action: " in text && "not a reserve step (DESIGN-D 6.3 rule" in text, "$name\n$text")
+            // The reserve INFO has its own report line; the line of unused-parameter INFOs does not repeat it.
+            assertTrue(text.lines().none { it.startsWith("INFO ") && "not a reserve step" in it }, "$name\n$text")
         }
         assertTrue("(DESIGN-D 6.3 rule 2)" in pb2.render() && "(DESIGN-D 6.3 rule 5)" in pb3.render() && "(DESIGN-D 6.3 rule 4)" in pb4.render())
         // PB5: the entry gets a token from get() inside the action, which another thread may have reserved.
