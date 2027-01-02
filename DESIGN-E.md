@@ -1446,6 +1446,22 @@ enum은 Viper 프로그램에서 `Int`다. 코드가 계산하지 않은 enum �
 
 `<`, `<=`, `>`, `>=`의 두 값이 모두 `Int`가 아니면 UNSUPPORTED다. 전에는 W5 위반이 되어 보고서가 "도구 결함"이라고 적었다.
 
-### 15.4 시험
+### 15.4 `==`와 `===`
 
-`NoObligationTest`와 `EnumRangeTest`가 이 절의 규칙을 확인한다. 증명 시험마다 틀린 코드나 틀린 절이 하나 있고, 그 판정은 FAILED여야 한다. req-shield의 core와 coroutine 프로그램은 바뀌지 않았다 (측정: sidecar 경로를 적은 주석 줄을 빼면 바이트가 같다).
+모델은 두 객체가 같은 객체인지는 알지만, `equals`가 참인지는 모른다. 객체가 아닌 값은 반대다. 값이 같은지는 알지만, 같은 객체인지는 모른다.
+
+| 두 값 | `==`, `!=` | `===`, `!==` |
+|---|---|---|
+| sidecar `class`의 객체 | UNSUPPORTED | 번역한다 |
+| `Int`, `String`(sidecar 타입), 타입 파라미터의 값 | 번역한다 | UNSUPPORTED |
+| enum, `Boolean` | 번역한다 | 번역한다 |
+| 한쪽이 `null` | 번역한다 | 번역한다 |
+
+1. 전에는 두 연산자를 모두 모델의 비교 하나로 번역했다. 그래서 `data class`의 `Box(1) == Box(1)`이 모델에서 거짓이었고, 틀린 코드가 PROVEN이었다 (측정). 이제 UNSUPPORTED다.
+2. 클래스가 `equals`를 선언하는지는 보지 않는다. 라이브러리 클래스나 상속한 `equals`를 놓칠 수 있기 때문이다.
+3. 코드가 "같은 객체"를 뜻하면 `===`로 쓴다.
+4. sidecar 식의 `==`는 그대로다. 객체에서는 "같은 객체"를 뜻한다 (예: `res == first.obj`).
+
+### 15.5 시험
+
+`NoObligationTest`, `EnumRangeTest`, `EqualityTest`가 이 절의 규칙을 확인한다. 증명 시험마다 틀린 코드나 틀린 절이 하나 있고, 그 판정은 FAILED여야 한다. req-shield의 core와 coroutine 프로그램은 바뀌지 않았다 (측정: sidecar 경로를 적은 주석 줄을 빼면 바이트가 같다).

@@ -1992,6 +1992,7 @@ private class ClientUnit(
                 // `null == a` gets its type from a.
                 val aa = a ?: return null
                 val bb = b ?: return null
+                notCompared(x, aa, bb)?.let { (what, reason) -> return unsupported("${x.operation.operator} of $what", reason, x) }
                 Cmp(op, aa, bb, pos)
             }
             is FirComparisonExpression -> {
@@ -2028,6 +2029,25 @@ private class ClientUnit(
                 if (caught != null) caughtIs(x, caught) else branchingValue(x, scope, expected)
             }
             else -> branchingValue(x, scope, expected)
+        }
+    }
+
+    /**
+     * What the model cannot compare in [x] over [a] and [b], with the reason; null if it can (DESIGN-E 15.4). Of two objects
+     * it knows only if they are the same object; of two other values only if they are equal. A null test is both.
+     */
+    private fun notCompared(
+        x: FirEqualityOperatorCall,
+        a: Expr,
+        b: Expr,
+    ): Pair<String, String>? {
+        if (a is NullLit || b is NullLit) return null
+        val identity = x.operation == FirOperation.IDENTITY || x.operation == FirOperation.NOT_IDENTITY
+        return when (a.type) {
+            is KType.RefT -> if (identity) null else "${typeName(a.type)} objects" to "equals may hold for two different objects, and the model knows only if they are the same object; write === or !== if the code means that"
+            is KType.Abs, KType.IntT -> if (identity) "${typeName(a.type)} values" to "the model knows only if two such values are equal, not if they are the same object; write == or !=" else null
+            // An enum entry is one object, and a Boolean has no identity of its own.
+            is KType.EnumT, KType.BoolT -> null
         }
     }
 

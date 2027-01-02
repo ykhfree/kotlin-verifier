@@ -40,6 +40,8 @@ class SenderFixture(
         |
         |enum class Level { LOW, HIGH }
         |
+        |data class Parcel(val weight: Int)
+        |
         |interface Gateway {
         |    fun send(text: String, level: Level): Receipt
         |
@@ -70,6 +72,7 @@ class SenderFixture(
         enum Receipt = Receipt
         enum Level = Level
         class Price = BigDecimal { }
+        class Parcel = Parcel { weight: Int = weight }
         """.trimIndent() + "\n"
 
     private val models =
