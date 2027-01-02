@@ -19,7 +19,7 @@ import kv.sidecar.EnsuresItem
 import kv.sidecar.GuardItem
 import kv.sidecar.Sidecar
 import kv.sidecar.SidecarException
-import kv.sidecar.usesLaunch
+import kv.sidecar.rulesOn
 import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -251,7 +251,7 @@ private fun report(
         }
     val op = sidecar.operations.single()
     val ids =
-        ClientIds.TOOL_FACTS.map { it to TOOL_FACT_TEXT.getValue(it) } +
+        ClientIds.toolFacts(sidecar).map { it to TOOL_FACT_TEXT.getValue(it) } +
             listOfNotNull((ClientIds.HOLE to "loop invariant (sidecar hole loop)").takeIf { loops(module).isNotEmpty() }) +
             op.items.filterIsInstance<GuardItem>().map { it.id.text to "guard before each call of ${it.call.text}" } +
             op.items.filterIsInstance<EnsuresItem>().map { it.id.text to "ensures of ${op.name.text}" }
@@ -291,14 +291,14 @@ fun ClientReport.render(): String {
         val w = ps.maxOf { it.id.length }
         ps.forEach { p -> line("  ${p.id.padEnd(w)}  ${if (p.failed) "FAILED" else "PROVEN"}  ${p.what}" + (if (p.failed && p.where.isNotEmpty()) " (in ${p.where.joinToString()})" else "")) }
     }
-    line("Tool facts: ${ClientIds.TOOL_FACTS.joinToString()} (from the obligation, its creates and consumes calls, the spawns and the loops)")
+    val factSources = if (sidecar.obligations.isEmpty()) "the spawns and the loops" else "the obligation, its creates and consumes calls, the spawns and the loops"
+    line("Tool facts: ${ClientIds.toolFacts(sidecar).joinToString()} (from $factSources)")
     line("Spec to review: ${specToReview(sidecar, module)}")
     unsignedClauses(sidecar)?.let { line(it) }
     line("Assumptions (not checked by Silicon):")
     val assumed = sidecar.assumes.map { it.id.text }.toSet()
     CLIENT_ASSUMPTIONS.forEach { (id, name) ->
-        // A6 is a switch of the launch model only (DESIGN-E5 7: no new text for a module without it).
-        if (id == "A6" && !sidecar.usesLaunch) return@forEach
+        if (!sidecar.rulesOn(id)) return@forEach
         val (on, off) = ASSUMPTION_TEXT.getValue(id)
         line("  $id $name: ${if (id in assumed) "on (assume $id): $on" else "off: $off"}")
     }

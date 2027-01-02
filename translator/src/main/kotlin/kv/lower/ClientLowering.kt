@@ -127,6 +127,7 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
+import org.jetbrains.kotlin.fir.types.ConeFlexibleType
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.ConeTypeParameterType
 import org.jetbrains.kotlin.fir.types.classId
@@ -712,10 +713,11 @@ private class ClientUnit(
         mark(decl)
         m.lowered += decl
         decl.valueParameters.forEach(::markAll)
-        // DESIGN-E 3.1: the parameter of the obligation's key type is the key k of HOLDS.
-        val keyType = m.obligations.firstOrNull()?.types?.firstOrNull()
-        val keyParams = decl.valueParameters.filter { p -> ctx.typeOf(p).lowerBoundIfFlexible().classId?.asString() == "kotlin/String" && (ctx.abstraction.types(p.symbol).keys.singleOrNull()?.let { KType.Abs(it, false) } == keyType) }
-        keyParams.singleOrNull()?.let { p -> key = Local("k", keyType!!, ctx.posOf(p)).also { names += "k"; params[p.symbol] = it } }
+        // DESIGN-E 3.1: the parameter of the obligation's key type is the key k of HOLDS. Without an obligation there is no key.
+        m.obligations.firstOrNull()?.types?.firstOrNull()?.let { keyType ->
+            val keyParams = decl.valueParameters.filter { p -> ctx.typeOf(p).lowerBoundIfFlexible().classId?.asString() == "kotlin/String" && (ctx.abstraction.types(p.symbol).keys.singleOrNull()?.let { KType.Abs(it, false) } == keyType) }
+            keyParams.singleOrNull()?.let { p -> key = Local("k", keyType, ctx.posOf(p)).also { names += "k"; params[p.symbol] = it } }
+        }
         val result = op.result?.let { r -> ktype(decl.returnTypeRef.coneType, decl.symbol, decl)?.let { Local(r.name.text, it, ctx.posOf(decl)) } }
         names += listOfNotNull(op.result?.name?.text)
         frames.addLast(Frame(decl.symbol, ""))
@@ -2005,6 +2007,7 @@ private class ClientUnit(
                     }
                 val a = expr(x.compareToCall.dispatchReceiver ?: return null, scope, KType.IntT) ?: return null
                 val b = expr(x.compareToCall.arguments.single(), scope, KType.IntT) ?: return null
+                listOf(a, b).firstOrNull { it.type != KType.IntT }?.let { return unsupported("comparison of ${typeName(it.type)} values", "the model orders Int values only", x) }
                 Cmp(op, a, b, pos)
             }
             is FirBooleanOperatorExpression -> {
@@ -2176,7 +2179,7 @@ private class ClientUnit(
             val named = m.resolver.clientFree[op.name.text]?.find { (_, syms) -> syms.map { it.callableId.toString() } == path.map { it.callableId.toString() } }
             val key = named?.first?.names?.first()?.text ?: path.joinToString(".") { it.name.asString() }
             free[key]?.let { return Var(it.local, pos) }
-            val type = ktype(sym.resolvedReturnType, sym, x) ?: return null
+            val type = propertyType(sym, x) ?: return null
             val local = if (named != null) Local(key, type, pos) else declare(path.joinToString("_") { it.name.asString() }, type, pos)
             names += local.name
             free[key] = FreeValue(local, InstanceVal(path.joinToString(".") { it.name.asString() }, pos), named?.first?.names?.first()?.text, "this.${path.joinToString(".") { it.name.asString() }}")
@@ -2185,10 +2188,25 @@ private class ClientUnit(
         }
         if (racy(x)) {
             markAll(x)
-            val type = ktype(sym!!.resolvedReturnType, sym, x) ?: return null
+            val type = propertyType(sym as FirPropertySymbol, x) ?: return null
             return arbitrary("racy", type, pos)
         }
         return unsupported("read of ${sourceText(x)}", "a property outside the model: a local, a parameter, an enum entry, a const, or a path of vals from this (DESIGN-E 3.6)", x)
+    }
+
+    /**
+     * The type of property [sym]. An enum property whose type comes from Java may hold null, and its Kotlin type does not
+     * say so: the range of its values is unknown until the code writes the type (DESIGN-E 15.2).
+     */
+    private fun propertyType(
+        sym: FirPropertySymbol,
+        x: FirElement,
+    ): KType? {
+        val type = ktype(sym.resolvedReturnType, sym, x)
+        if (type is KType.EnumT && sym.resolvedReturnType is ConeFlexibleType) {
+            return unsupported("read of ${sym.name}", "its type ${type.name} comes from Java, so it may be null; write the property's type, ${type.name} or ${type.name}?", x)
+        }
+        return type
     }
 
     /** True for a `var` property of the module class read or written through this: another thread may write it. */

@@ -21,13 +21,13 @@ sidecar 명세 (.kv) ───────┘                                   
 
 ## 지원하는 코드 모양
 
-도구는 다음 세 가지 모양의 모듈을 다룬다. 범용 검증기가 아니다. 다른 모양의 코드는 sidecar를 써도 증명할 수 없다.
+이 도구의 목표는 로직의 모양과 관계없이 코드가 명세대로 구현되었는지 증명하는 것이다. 지금 번역기는 다음 세 가지 모양의 모듈만 읽는다. 다른 모양의 코드는 sidecar를 써도 아직 증명할 수 없다.
 
 | 모양 | 설명 | 설계 문서 |
 |---|---|---|
 | L1 토큰 프로토콜 | `object`나 `companion object`의 맵 하나를 쓴다. 연산 하나가 `ConcurrentHashMap.compute` 하나이고, 획득이 토큰을 발급하고 해제가 그 토큰을 끝낸다. sidecar에 ghost record(set-once 필드 하나, ends 필드 하나)와 `witness` 필드가 필요하다 | `DESIGN-v0.md` |
 | aspect 캐시 | 클래스 인스턴스의 맵 하나를 쓴다. `getOrCreate`와 생성 함수로 객체를 한 번만 만든다 | `DESIGN-B.md` |
-| L3 client 프로토콜 | lock 의무, 사건 기록, 백그라운드 과제(`CompletableFuture.runAsync`, kotlinx `launch`)가 있다 | `DESIGN-E.md` |
+| L3 client 프로토콜 | 외부 호출의 순서와 결과를 사건 기록으로 명세한다. lock 의무와 백그라운드 과제(`CompletableFuture.runAsync`, kotlinx `launch`)도 다룬다. 둘 다 없는 순차 코드도 된다 | `DESIGN-E.md` (순차 코드: 15절) |
 
 연산마다 `compute`가 하나여도 위 모양이 아니면 다루지 못한다. 예를 들어 토큰 없이 상태만 바꾸고 `Boolean`을 돌려주는 키별 rate limiter는 끝까지 판정되지 않는다. 이유는 다음과 같다.
 - `object` 모듈은 ghost record와 `witness`를 요구한다.
@@ -277,7 +277,7 @@ sidecar는 요구사항과 구현의 모양을 함께 담는다. 필드, 토큰 
    ```
 
    - 예제에서는 `.../SessionCache.kt:12:9 sessions.computeIfAbsent class=example.SessionCache fun=getOrCreate lambda=12:40`이 나온다.
-   - client 모양(lock, 백그라운드 과제)이면 `--client`를 붙인다.
+   - client 모양이면 `--client`를 붙인다. 이 명령은 백그라운드 과제가 있는 클래스만 찾는다. 과제가 없는 코드는 대상 함수를 직접 고른다.
 
 5. sidecar를 쓴다.
    - aspect 캐시 모양이면 `examples/session-cache/session-cache.kv`를 복사해서 이름을 바꾼다. 바꿀 곳은 `module`, `source`, `state`의 필드 이름, `class`, `trusted fun`, `operation`이다.

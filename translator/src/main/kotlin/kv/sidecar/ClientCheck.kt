@@ -34,6 +34,17 @@ val Sidecar.usesCancel: Boolean
 val Sidecar.usesLaunch: Boolean
     get() = uses.any { it.model.text == ClientModels.LAUNCH }
 
+/**
+ * True if the module has a model that assumption [id] rules on: A6 rules on launch, and A2, A4 and A5 rule on the calls
+ * that create or consume an obligation. Only then do the program and the report name it.
+ */
+fun Sidecar.rulesOn(id: String): Boolean =
+    when (id) {
+        "A2", "A4", "A5" -> obligations.isNotEmpty()
+        "A6" -> usesLaunch
+        else -> true
+    }
+
 /** `holds(NAME(` inside a Viper expression: the obligation a HOLDS test names (DESIGN-E 3.1, 6.2). */
 private val HOLDS = Regex("""\bholds\s*\(\s*([A-Za-z_]\w*)\s*\(""")
 

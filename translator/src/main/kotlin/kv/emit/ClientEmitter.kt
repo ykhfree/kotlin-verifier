@@ -57,8 +57,8 @@ import kv.sidecar.TrustedDecl
 import kv.sidecar.TrustedKind
 import kv.sidecar.Vexpr
 import kv.sidecar.callTarget
+import kv.sidecar.rulesOn
 import kv.sidecar.usesCancel
-import kv.sidecar.usesLaunch
 
 /**
  * The property IDs of a client module that no sidecar clause states (DESIGN-E 6.2 item 1): the tool facts, the loop
@@ -75,8 +75,11 @@ object ClientIds {
     /** The tool's part of a loop invariant: trace permissions, read-only trace values, the exception range. */
     const val FRAME = "loop frame"
 
-    /** The tool facts, in report order. */
-    val TOOL_FACTS = listOf(LD_NOLEAK, LD_OWN, LD_TRANSFER, LD_WAIT, TERM)
+    /** The tool facts about an obligation: a module without one has none of them (DESIGN-E 15). */
+    private val OBLIGATION_FACTS = setOf(LD_NOLEAK, LD_OWN, LD_WAIT)
+
+    /** The tool facts of [s], in report order. */
+    fun toolFacts(s: Sidecar): List<String> = listOf(LD_NOLEAK, LD_OWN, LD_TRANSFER, LD_WAIT, TERM).filter { s.obligations.isNotEmpty() || it !in OBLIGATION_FACTS }
 }
 
 /**
@@ -84,7 +87,7 @@ object ClientIds {
  * every guard and ensures of the sidecar. LD_own, LD_transfer, HOLE and TERM are always checked (DESIGN-E 5.2).
  */
 fun switchableIds(s: Sidecar): List<String> =
-    listOf(ClientIds.LD_NOLEAK, ClientIds.LD_WAIT) +
+    ClientIds.toolFacts(s).filter { it == ClientIds.LD_NOLEAK || it == ClientIds.LD_WAIT } +
         s.operations.flatMap { op -> op.items.mapNotNull { (it as? GuardItem)?.id?.text ?: (it as? EnsuresItem)?.id?.text } }
 
 /**
@@ -158,8 +161,21 @@ private class EventFields(
     val hit: String?,
     val value: String?,
     val valueType: String?,
+    /** The sidecar type of the recorded result, e.g. `Side?`. */
+    val valueText: String?,
     val outcomeType: String = "Int",
 )
+
+/** The module's obligation [name] with the parameters of its predicate: names and Viper types. [creator] creates it. */
+private class Obligation(
+    val name: String,
+    val creator: TrustedDecl,
+    val params: List<String>,
+    val types: List<String>,
+) {
+    /** The macro that says that the thread holds none. */
+    val none = "NO_${name.uppercase()}S"
+}
 
 /**
  * The events of one trusted call, grouped by their condition (DESIGN-E 3.2): a call updates exactly one group, the first
@@ -210,6 +226,28 @@ private class ClientEmitter(
                 (m.entries.flatMap { it.body } + m.tasks.flatMap { it.body }).walk().flatMap { st -> locals(st) }.mapNotNull { (it.type as? KType.Abs)?.takeIf { t -> t.nullable }?.name } +
                 m.tasks.flatMap { it.params }.mapNotNull { (it.type as? KType.Abs)?.takeIf { t -> t.nullable }?.name }
         ).filter { n -> m.types.any { it.name == n } }.toSet()
+
+    /**
+     * The values of enum [name] as a condition on [v]: one of its entries, or NULL if [nullable]. An enum is an Int of
+     * the program, so every value the code does not compute itself needs this condition (DESIGN-E 15).
+     */
+    private fun enumRange(
+        v: String,
+        name: String,
+        nullable: Boolean,
+    ): String = (enumNames.getValue(name).entries + listOfNotNull("NULL".takeIf { nullable })).joinToString(" || ") { "$v == $it" }
+
+    /** [enumRange] for a value [v] of type [t]; null if [t] is no enum. */
+    private fun enumRange(
+        v: String,
+        t: KType,
+    ): String? = (t as? KType.EnumT)?.let { enumRange(v, it.name, it.nullable) }
+
+    /** [enumRange] for a value [v] of sidecar type text [type]; null if [type] is no enum. */
+    private fun enumRange(
+        v: String,
+        type: String,
+    ): String? = type.removeSuffix("?").takeIf { it in enumNames }?.let { enumRange(v, it, type.endsWith("?")) }
 
     private fun locals(st: Stmt): List<Local> =
         when (st) {
@@ -262,7 +300,7 @@ private class ClientEmitter(
     private val thrownNames: List<String> by lazy {
         val named =
             (op.items.filterIsInstance<GuardItem>().map { it.expr } + op.items.filterIsInstance<EnsuresItem>().map { it.expr } + s.holes.map { Vexpr(it.text, it.textPos) })
-                .flatMap { v -> parseVE(v).walk().filterIsInstance<VE.Call>().filter { c -> c.args.size == 1 && c.args[0] is VE.Id && c.name[0].isUpperCase() && c.name != obligation.name } }
+                .flatMap { v -> parseVE(v).walk().filterIsInstance<VE.Call>().filter { c -> c.args.size == 1 && c.args[0] is VE.Id && c.name[0].isUpperCase() && c.name != obligation?.name } }
                 .map { "${it.name}_${(it.args[0] as VE.Id).name}" }
         (m.thrown.map(::kindName) + named).distinct()
     }
@@ -282,12 +320,15 @@ private class ClientEmitter(
 
     // ---- the obligation ----
 
-    private val obligation = m.obligations.singleOrNull() ?: fail(anchor, "the client emitter emits a module with one obligation")
-    private val creator: TrustedDecl =
-        s.trusted.singleOrNull { it.creates?.obligation?.text == obligation.name } ?: fail(anchor, "one trusted call must create ${obligation.name}")
-    private val predParams = creator.creates!!.args.map { it.text }
-    private val predTypes = obligation.types.map(::vt)
-    private val noObligations = "NO_${obligation.name.uppercase()}S"
+    /** Null for a module without an obligation: its code takes no lock (DESIGN-E 15). */
+    private val obligation: Obligation? =
+        m.obligations.let { all ->
+            if (all.size > 1) fail(anchor, "the client emitter emits a module with at most one obligation")
+            all.singleOrNull()?.let { o ->
+                val creator = s.trusted.singleOrNull { it.creates?.obligation?.text == o.name } ?: fail(anchor, "one trusted call must create ${o.name}")
+                Obligation(o.name, creator, creator.creates!!.args.map { it.text }, o.types.map(::vt))
+            }
+        }
 
     /** The holds shape of the sidecar: the argument positions it names (the others are `_`). One shape (HOLDS). */
     private val holdsShape: List<Int>? by lazy {
@@ -308,7 +349,8 @@ private class ClientEmitter(
         v: Vexpr,
     ): List<String> {
         val inner = c.args.singleOrNull() as? VE.Call
-        if (inner == null || inner.name != obligation.name || inner.args.size != predParams.size) fail(v.posOf(c), "holds takes one ${obligation.name}(...) with ${predParams.size} arguments")
+        val o = obligation ?: fail(v.posOf(c), "holds needs an obligation, and the sidecar has none")
+        if (inner == null || inner.name != o.name || inner.args.size != o.params.size) fail(v.posOf(c), "holds takes one ${o.name}(...) with ${o.params.size} arguments")
         return inner.args.map { (it as? VE.Id)?.name ?: it.print() }
     }
 
@@ -375,12 +417,13 @@ private class ClientEmitter(
             val model = if (e.form == EventForm.TRAILING_FAILURES) eventModel(countOf(e)) else eventModel(e)
             val result = model?.results?.firstOrNull()?.takeIf { model.role != ClientRole.SPAWN }
             val suffix = if (result?.second == "Ref") "Obj" else "Val"
+            val text = model?.decl?.returns?.firstOrNull()?.type?.text
             val n = e.name.text
             when (e.form) {
-                EventForm.FIRST, EventForm.WHILE_HOLDS, EventForm.LAST -> EventFields(e, n, null, result?.let { n + suffix }, result?.second)
-                EventForm.HIT -> EventFields(e, null, n + "Hit", result?.let { n + suffix }, result?.second)
-                EventForm.COUNT, EventForm.TRAILING_FAILURES -> EventFields(e, n, null, null, null)
-                EventForm.RAISED -> EventFields(e, n, null, null, null, "Bool")
+                EventForm.FIRST, EventForm.WHILE_HOLDS, EventForm.LAST -> EventFields(e, n, null, result?.let { n + suffix }, result?.second, text)
+                EventForm.HIT -> EventFields(e, null, n + "Hit", result?.let { n + suffix }, result?.second, text)
+                EventForm.COUNT, EventForm.TRAILING_FAILURES -> EventFields(e, n, null, null, null, null)
+                EventForm.RAISED -> EventFields(e, n, null, null, null, null, "Bool")
             }
         }
 
@@ -457,7 +500,7 @@ private class ClientEmitter(
         w = saved
         header()
         constants()
-        obligationDecls()
+        obligation?.let(::obligationDecls)
         guardMacros()
         classFields()
         traceDecls()
@@ -481,28 +524,10 @@ private class ClientEmitter(
         m.types.filter { it.template == null && it.name !in intTypes }.forEach { t ->
             line("domain ${t.name} {}", 0, Source.Sidecar(s.types.single { it.name.text == t.name }.pos, "type ${t.name}"))
         }
-        val created = creator.returns.firstOrNull { it.name.text == creator.creates!!.ifNotNull?.text }
-        if (created != null) {
-            // A5 off: the token of a lock the store took although the acquiring call threw (DESIGN-E 4 item 3).
-            val type = created.type.text.removeSuffix("?")
-            val args = predParams.withIndex().filter { it.value != created.name.text }.map { (i, p) -> "$p: ${predTypes[i]}" }
-            w.put("\n")
-            w.comment("A5 off: the ${type.lowercase()} of a ${obligation.name} the store took although the call threw. The caller never sees it.")
-            line("domain Lost$type {", 0, Source.Generated("A5"))
-            line("function lost$type(${args.joinToString()}): ${vt(created.type.text)}", 2)
-            line("}", 0)
-        }
-        if (models.any { it.decl?.consumes != null && it.cancel }) {
-            // DESIGN-E5 2.3 item 2: a cancelled release may not have run; A4 does not cover a cancellation.
-            w.put("\n")
-            w.comment("A cancelled release: the ${obligation.name} stays when the cancellation came before the release took effect (unknown).")
-            line("domain CancelledRelease {", 0, Source.Generated("cancelled release"))
-            line("function cancelKeeps(${predParams.zip(predTypes).joinToString { (p, t) -> "$p: $t" }}): Bool", 2)
-            line("}", 0)
-        }
+        obligation?.let(::obligationDomains)
         w.put("\n")
-        if (intTypes.isNotEmpty()) {
-            line("define NULL (-1)", 0, Source.Generated("NULL"), "null of ${intTypes.sorted().joinToString { "$it?" }}")
+        if (intTypes.isNotEmpty() || m.enums.isNotEmpty()) {
+            line("define NULL (-1)", 0, Source.Generated("NULL"), intTypes.sorted().ifEmpty { m.enums.map { it.name } }.joinToString(prefix = "null of ") { "$it?" })
             w.put("\n")
         }
         m.enums.forEach { e ->
@@ -521,7 +546,7 @@ private class ClientEmitter(
             w.put("\n")
         }
         w.comment("---- Assumptions of the trusted models (DESIGN-E 4); 'assume' lines of the sidecar ----")
-        SWITCHES.filter { it.first != "A6" || s.usesLaunch }.forEach { (id, define, whenAssumed) ->
+        SWITCHES.filter { s.rulesOn(it.first) }.forEach { (id, define, whenAssumed) ->
             val value = if (id in assumed) whenAssumed else !whenAssumed
             line("define $define $value", 0, Source.Generated("assumption $id"), "$id ${if (id in assumed) "assumed" else "not assumed"}")
         }
@@ -529,17 +554,40 @@ private class ClientEmitter(
         w.put("\n")
     }
 
-    private fun obligationDecls() {
+    /** The domains of the lock store's unknowns: the token of a throwing acquire (A5 off), and a cancelled release. */
+    private fun obligationDomains(o: Obligation) {
+        val created = o.creator.returns.firstOrNull { it.name.text == o.creator.creates!!.ifNotNull?.text }
+        if (created != null) {
+            // A5 off: the token of a lock the store took although the acquiring call threw (DESIGN-E 4 item 3).
+            val type = created.type.text.removeSuffix("?")
+            val args = o.params.withIndex().filter { it.value != created.name.text }.map { (i, p) -> "$p: ${o.types[i]}" }
+            w.put("\n")
+            w.comment("A5 off: the ${type.lowercase()} of a ${o.name} the store took although the call threw. The caller never sees it.")
+            line("domain Lost$type {", 0, Source.Generated("A5"))
+            line("function lost$type(${args.joinToString()}): ${vt(created.type.text)}", 2)
+            line("}", 0)
+        }
+        if (models.any { it.decl?.consumes != null && it.cancel }) {
+            // DESIGN-E5 2.3 item 2: a cancelled release may not have run; A4 does not cover a cancellation.
+            w.put("\n")
+            w.comment("A cancelled release: the ${o.name} stays when the cancellation came before the release took effect (unknown).")
+            line("domain CancelledRelease {", 0, Source.Generated("cancelled release"))
+            line("function cancelKeeps(${o.params.zip(o.types).joinToString { (p, t) -> "$p: $t" }}): Bool", 2)
+            line("}", 0)
+        }
+    }
+
+    private fun obligationDecls(o: Obligation) {
         val d = s.obligations.single()
         w.comment("---- Obligation (DESIGN-E 3.1) ----")
-        line("predicate ${obligation.name}(${predParams.zip(predTypes).joinToString { (p, t) -> "$p: $t" }})", 0, Source.Sidecar(d.pos, "obligation ${obligation.name}"))
-        val q = predParams.map { "q$it" }
-        val bound = q.zip(predTypes).joinToString { (p, t) -> "$p: $t" }
-        val trigger = "[${obligation.name}(${q.joinToString()})]"
-        line("define $noObligations [true, forperm $bound $trigger :: false]", 0, Source.Generated(ClientIds.LD_NOLEAK), "LD_noleak: the thread holds no obligation")
+        line("predicate ${o.name}(${o.params.zip(o.types).joinToString { (p, t) -> "$p: $t" }})", 0, Source.Sidecar(d.pos, "obligation ${o.name}"))
+        val q = o.params.map { "q$it" }
+        val bound = q.zip(o.types).joinToString { (p, t) -> "$p: $t" }
+        val trigger = "[${o.name}(${q.joinToString()})]"
+        line("define ${o.none} [true, forperm $bound $trigger :: false]", 0, Source.Generated(ClientIds.LD_NOLEAK), "LD_noleak: the thread holds no obligation")
         holdsShape?.let { shape ->
-            val args = shape.map { predParams[it] }
-            val test = shape.joinToString(" && ") { "${q[it]} == ${predParams[it]}" }
+            val args = shape.map { o.params[it] }
+            val test = shape.joinToString(" && ") { "${q[it]} == ${o.params[it]}" }
             line("define HOLDS(${args.joinToString()}) (!(forperm $bound $trigger :: !($test)))", 0, Source.Generated("HOLDS"))
         }
         w.put("\n")
@@ -754,7 +802,7 @@ private class ClientEmitter(
         d: String?,
     ): String {
         val r = model.results.firstOrNull()
-        return if (r != null && r.third) "(($e) != NONE ? THREW : (($d) != null ? HIT : MISS))" else "(($e) == NONE ? OK : THREW)"
+        return if (r != null && r.third) "(($e) != NONE ? THREW : (($d) != ${nullOf(r.second)} ? HIT : MISS))" else "(($e) == NONE ? OK : THREW)"
     }
 
     private fun eventMacro(model: Model) {
@@ -876,7 +924,7 @@ private class ClientEmitter(
             trailing.forEach { t -> line("tr.${t.name.text} := 0", indent + 2) }
             hits.forEach { h ->
                 val f = fieldByName.getValue(h.name.text)
-                line("if (($d) != null) {", indent + 2)
+                line("if (($d) != ${nullOf(f.valueType!!)}) {", indent + 2)
                 line("tr.${f.hit} := true", indent + 4)
                 f.value?.let { line("tr.$it := $d", indent + 4) }
                 line("}", indent + 2)
@@ -922,6 +970,7 @@ private class ClientEmitter(
                 line("ensures ${(listOf("exc == NONE") + throwing + "(MAY_ERR && exc == ERR)").joinToString(" || ")}", 2, src, if (launch) "A6" else null)
                 model.results.filter { it.third }.forEach { (n, t, _) -> line("ensures exc != NONE ==> $n == ${nullOf(t)}", 2, src) }
             }
+            d?.returns?.forEach { r -> enumRange(r.name.text, r.type.text)?.let { line("ensures $it", 2, src, "enum range") } }
             d?.creates?.let { c ->
                 val args = c.args.joinToString { it.text }
                 val r = c.ifNotNull?.text
@@ -1008,10 +1057,7 @@ private class ClientEmitter(
         val consts = t.requires.filter(::isConst)
         val fixed = consts.map { ((it as Cmp).a as Var).local.name }.toSet()
         val ranges =
-            (t.free.map { it.local } + t.params).filter { it.type is KType.EnumT && it.name !in fixed }.map { l ->
-                val e = enumNames.getValue((l.type as KType.EnumT).name)
-                "(" + e.entries.joinToString(" || ") { "${l.name} == $it" } + ")"
-            }
+            (t.free.map { it.local } + t.params).filter { it.name !in fixed }.mapNotNull { l -> enumRange(l.name, l.type)?.let { "($it)" } }
         val phases = spawnFacts[t.id].orEmpty().map { (n, v) -> "$n == $v" }
         val others = t.requires.filterNot(::isConst).map { c -> operand(c, PREC_AND) }
         val holds = t.holds.map { h -> "(" + (h.cond?.let { "${expr(it)} ==> " } ?: "") + "${h.obligation}(${h.args.joinToString { expr(it) }}))" }
@@ -1033,7 +1079,7 @@ private class ClientEmitter(
             line("method ${t.id}(${taskParams(t).joinToString { (n, ty) -> "$n: $ty" }}) returns (${results.joinToString()})", 0, Source.Kotlin(t.pos))
             line("requires ${preName(t)}(${pre.params.joinToString()})", 2, Source.Kotlin(t.pos, "task precondition"))
             if (hasTr) line("ensures TR(tr)", 2, Source.Generated("TR"))
-            line("ensures ${check(ClientIds.LD_NOLEAK, noObligations)}", 2, Source.Kotlin(t.pos, ClientIds.LD_NOLEAK), ClientIds.LD_NOLEAK)
+            obligation?.let { line("ensures ${check(ClientIds.LD_NOLEAK, it.none)}", 2, Source.Kotlin(t.pos, ClientIds.LD_NOLEAK), ClientIds.LD_NOLEAK) }
             taskEnsures(t).forEach { en -> line("ensures ${check(en.id.text, translate(en.expr, Ctx.Unit(t)).print())}", 2, Source.Sidecar(en.pos, en.id.text), en.id.text) }
             line("{", 0)
             line("exc := NONE", 2)
@@ -1050,12 +1096,9 @@ private class ClientEmitter(
             val params = e.params.map { it.name to vt(it.type) } + e.free.map { it.local.name to vt(it.local.type) }
             val results = listOf("exc: Int") + listOfNotNull(e.result?.let { "${it.name}: ${vt(it.type)}" }) + listOfNotNull("tr: Ref".takeIf { trace != null })
             line("method $name(${params.joinToString { (n, t) -> "$n: $t" }}) returns (${results.joinToString()})", 0, Source.Kotlin(e.pos))
-            (e.params + e.free.map { it.local }).filter { it.type is KType.EnumT }.forEach { l ->
-                val en = enumNames.getValue((l.type as KType.EnumT).name)
-                line("requires ${en.entries.joinToString(" || ") { "${l.name} == $it" }}", 2, Source.Kotlin(l.pos, "enum range"))
-            }
+            (e.params + e.free.map { it.local }).forEach { l -> enumRange(l.name, l.type)?.let { line("requires $it", 2, Source.Kotlin(l.pos, "enum range")) } }
             if (trace != null) line("ensures TR(tr)", 2, Source.Generated("TR"))
-            line("ensures ${check(ClientIds.LD_NOLEAK, noObligations)}", 2, Source.Kotlin(e.pos, ClientIds.LD_NOLEAK), ClientIds.LD_NOLEAK)
+            obligation?.let { line("ensures ${check(ClientIds.LD_NOLEAK, it.none)}", 2, Source.Kotlin(e.pos, ClientIds.LD_NOLEAK), ClientIds.LD_NOLEAK) }
             op.items.filterIsInstance<EnsuresItem>().forEach { en ->
                 line("ensures ${check(en.id.text, ensuresText(en))}", 2, Source.Sidecar(en.pos, en.id.text), en.id.text)
             }
@@ -1638,6 +1681,7 @@ private class ClientEmitter(
                 declared += r
                 names += r
                 line("var $r: ${vt(o.type)}", f.indent, Source.Kotlin(c.pos), "an arbitrary value: a racy read, or a null the model's type has not")
+                enumRange(r, o.type)?.let { line("inhale $it", f.indent, Source.Kotlin(c.pos), "enum range") }
                 return
             }
             val md = modelOf(c.fn, c.pos)
@@ -2098,14 +2142,31 @@ private class ClientEmitter(
                     line("invariant acc(tr.$n, 1/2) && tr.$n ${if (value != null) "== $value" else "!= 0"}", i, frame, "read only: the first call came before the loop")
                 }
                 if (written.isNotEmpty()) line("invariant ${written.distinct().joinToString(" && ") { "acc(tr.$it)" }}", i, frame, "the trace fields the loop writes")
+                fields.filter { it.value in written }.forEach { fl -> enumRange("tr.${fl.value}", fl.valueText!!)?.let { line("invariant $it", i, frame, "enum range") } }
             }
-            line("invariant ${check(ClientIds.LD_WAIT, noObligations)}", i, Source.Kotlin(l.pos, ClientIds.LD_WAIT), ClientIds.LD_WAIT)
+            enumRanges(l).forEach { line("invariant $it", i, frame, "enum range") }
+            obligation?.let { line("invariant ${check(ClientIds.LD_WAIT, it.none)}", i, Source.Kotlin(l.pos, ClientIds.LD_WAIT), ClientIds.LD_WAIT) }
             if (raised.isNotEmpty()) {
                 val ks = order(raised).map { if (it == ERR) "(MAY_ERR && exc == ERR)" else "exc == $it" }
                 line("invariant ${(listOf("exc == NONE") + ks).joinToString(" || ")}", i, frame, "the exceptions the loop body raises")
             }
             l.hole?.let { h -> holeLines(h, l, f, i) }
             l.measure?.let { line("decreases ${expr(it)}", i, Source.Kotlin(l.pos, ClientIds.TERM), ClientIds.TERM) }
+        }
+
+        /**
+         * The enum ranges loop [l] must keep, since Viper forgets what a loop assigns: of each local of the code before the
+         * loop, and of the value a return in the loop leaves, once it returned.
+         */
+        fun enumRanges(l: While): List<String> {
+            val assigned = l.body.walk().flatMap { st -> locals(st) + listOfNotNull((st as? kv.kvir.Assign)?.v) }.filter { root(it.name) in declared }
+            val returned =
+                l.body.walk().filterIsInstance<Return>().filter { it.e != null && !tail(it) }.mapNotNull { r ->
+                    val target = retTarget[r]
+                    val out = if (target == null) entryFun?.result else target.out
+                    out?.let { o -> enumRange(root(o.name), o.type)?.let { "(${retFlag.getValue(target ?: unitKey)} ==> $it)" } }
+                }
+            return (assigned.mapNotNull { enumRange(root(it.name), it.type) } + returned).distinct().toList()
         }
 
         fun fieldsOf(g: Group): List<String> =

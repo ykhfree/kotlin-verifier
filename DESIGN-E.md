@@ -548,7 +548,7 @@ operation getAndSet = fun ReqShield.getAndSetReqShieldData {
 hole loop ReqShield.handleLockFailure@181 """ ... """
 ```
 
-1. LD_noleak, LD_own, LD_transfer, LD_wait, TERM은 sidecar 절이 아니다. 도구 사실이다: `obligation`과 `consumes`가 있으면 도구가 낸다.
+1. LD_noleak, LD_own, LD_transfer, LD_wait, TERM은 sidecar 절이 아니다. 도구 사실이다: `obligation`과 `consumes`가 있으면 도구가 낸다. `obligation`이 없는 모듈에는 LD_transfer와 TERM만 있다 (15절).
 2. 새 문법 구성은 약 12개다: `client`, `enum`, `obligation`, `creates ... if`, `consumes`, 종류 있는 `throws`, `trusted value`, `trace`(사건 형태 5개), `guard`, `holds`, `hole loop`, `assume`. B는 7개였다 (`DESIGN-B.md` 5.1).
 3. `assume`은 도구가 아는 가정 이름만 받는다 (A1, A3, A4, A5). 가정마다 `reviewed`와 `source`가 있어야 한다 (2.5절). sidecar에 없는 가정은 꺼진 것으로 본다. 그러면 보고서가 그 가정에 기대는 의무의 실패를 낸다.
 4. 사건 형태를 고정된 몇 개로 둔다 (판단). 일반 사건 열(`Seq[Event]`)과 그 위의 식은 더 일반적이지만, 사람이 읽기 어렵고 Viper 시간이 늘 수 있다 (측정하지 않음).
@@ -1412,3 +1412,40 @@ deep-reasoner가 `spike/protocol2r/CRITIC-E6.md`의 O1-O8을 설계에 넣고, �
 2. 결과 (손 모델 측정과 소스 읽기. 도구로는 확인하지 않았다): 원본 reactor `ReqShield`(`2e792d2`)는 LD_own, LD_transfer, LD_write, POLL_bound, RET_hit에서 FAILED다. 고친 코드는 PROVEN이다.
 3. req-shield 수정 `12d571e` (UE14). 바꾼 것은 셋이다: compareAndSet으로만 바뀌는 owner 상태(취소 경쟁), 폴링을 정확히 `maxAttemptGetCache`번으로(UE11), 갱신용 `tryLock`을 `Mono.defer`로(UE12). 검토한 패치 그대로다. 테스트 6개는 수정 전에 실패하고 수정 뒤에 통과한다. 3번 돌려서 흔들림이 없었다. req-shield 전체 빌드 테스트 372개가 통과했다. fork에 push했다 (2026-11-01, `8efeeea..12d571e`).
 4. 한계: 수정 전 R3 테스트는 첫 단언(unLock 2회)에서 실패했다. 그래서 "캐시를 쓰지 않음" 단언이 수정 전에 실패하는지는 따로 재지 않았다. 경쟁 테스트는 시험용 `LateMono`를 쓴다.
+
+## 15. lock이 없는 client 모듈 (2027-01-02)
+
+사용자 결정 (2027-01-02): 이 도구는 로직의 모양과 관계없이 코드가 명세대로 구현되었는지 증명한다. 세 모양은 지금 번역기의 한계다. 이 결정은 README의 옛 범위("세 가지 모양만 다루고 범용 검증기가 아니다")를 대신한다. 새 모양을 만들지 않고 client 모양을 넓힌다. client의 사건 기록, `ensures`, `hole loop`는 lock이 없는 코드의 명세도 그대로 적을 수 있다.
+
+### 15.1 `obligation`은 선택이다
+
+1. 모듈의 `obligation`은 0개 또는 1개다. 2개 이상이면 `emit` 오류다.
+2. `obligation`이 없으면 프로그램에 predicate, `NO_...`, `HOLDS`가 없다. 도구 사실 LD_noleak, LD_own, LD_wait도 없다. 남는 도구 사실은 LD_transfer와 TERM이다.
+3. 가정 A2, A4, A5는 의무를 만들거나 끝내는 호출에만 적용된다. 그래서 `obligation`이 없는 모듈의 프로그램과 보고서는 이 셋을 싣지 않는다. A6이 `launch`를 쓰는 모듈에만 나오는 것과 같은 규칙이다 (`Sidecar.rulesOn`). `obligation`이 없는 sidecar의 `assume A2`, `A4`, `A5`는 오류 없이 무시된다.
+4. `obligation`이 없으면 키 `k`도 없다. `String` 파라미터는 보통 파라미터다. 타입을 정하는 신뢰 호출이 없는 `String`을 코드가 읽으면 UNSUPPORTED다.
+5. `obligation`이 없는 sidecar의 `holds(...)`는 `unknown-obligation` 오류다.
+
+### 15.2 enum 값의 범위
+
+enum은 Viper 프로그램에서 `Int`다. 코드가 계산하지 않은 enum 값에는 범위 조건이 있어야 한다. 조건은 "항목 중 하나"이고, nullable이면 "항목 중 하나 또는 `NULL`"이다.
+
+| 값 | 조건의 자리 |
+|---|---|
+| 신뢰 호출의 결과 | 모델 메서드의 `ensures` |
+| entry와 과제의 파라미터, `free` 값 | `requires`, 과제 전제 |
+| 임의 값 (다른 스레드가 쓰는 `var` property 읽기) | 선언 뒤의 `inhale` |
+| loop가 대입하는 지역 변수, loop 안 `return`의 값, loop가 쓰는 사건 기록의 결과 | loop 불변식 (loop frame) |
+
+1. 조건이 없으면 맞는 코드가 FAILED가 된다. 전에는 파라미터와 `free` 값에만 조건이 있었다.
+2. 조건에 `NULL`이 빠지면 틀린 코드가 PROVEN이 된다. 전에는 nullable 파라미터의 조건에 `NULL`이 없었다. 그래서 null인 경우를 처리하지 않은 코드가 PROVEN이었다 (측정). 이제 FAILED다.
+3. Java에서 온 enum 타입은 null일 수 있는지 Kotlin이 모른다. 코드가 타입을 적지 않은 property의 타입이 이런 타입이면 UNSUPPORTED다. property에 `E`나 `E?`를 적으면 된다.
+4. Java 메서드를 `trusted fun ... returns r: E`로 적으면 "결과가 null이 아니다"를 가정한다. 확실하지 않으면 `E?`로 적는다.
+5. sidecar `class`의 필드 타입은 아직 enum이 될 수 없다. 보고서가 ERROR를 낸다.
+
+### 15.3 크기 비교
+
+`<`, `<=`, `>`, `>=`의 두 값이 모두 `Int`가 아니면 UNSUPPORTED다. 전에는 W5 위반이 되어 보고서가 "도구 결함"이라고 적었다.
+
+### 15.4 시험
+
+`NoObligationTest`와 `EnumRangeTest`가 이 절의 규칙을 확인한다. 증명 시험마다 틀린 코드나 틀린 절이 하나 있고, 그 판정은 FAILED여야 한다. req-shield의 core와 coroutine 프로그램은 바뀌지 않았다 (측정: sidecar 경로를 적은 주석 줄을 빼면 바이트가 같다).
